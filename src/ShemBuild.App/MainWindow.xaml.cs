@@ -23,7 +23,9 @@ public sealed partial class MainWindow : Window
     private readonly SchematicReader _reader = new();
     private readonly MinecraftResourceDownloader _resourceDownloader = new();
     private readonly DefaultEffectsManager _effectsManager = new();
-    private MinecraftResourcePack? _resourcePack;
+    private MinecraftResourcePack? _manualResourcePack;
+    private MinecraftResourcePack? _automaticResourcePack;
+    private string? _automaticResourceVersion;
     private Schematic? _schematic;
 
     public MainWindow()
@@ -39,7 +41,7 @@ public sealed partial class MainWindow : Window
         StructureHeaderText.Text = UiText.Get("Споруда", "Structure");
         StructureInfoText.Text = UiText.Get("Відкрийте файл .schem, щоб побачити його дані.", "Open a .schem file to see its details.");
         MaterialsHeaderText.Text = UiText.Get("Матеріали", "Materials");
-        MaterialCountText.Text = UiText.Get("Типів блоків: 0", "Block types: 0");
+        MaterialCountText.Text = UiText.Get("Матеріалів: 0", "Materials: 0");
         ShortcutHelpText.Text = UiText.Get("Ctrl+O — відкрити схему · F — показати всю споруду", "Ctrl+O — open schematic · F — fit structure");
         StatusText.Text = UiText.Get(
             "Відкрийте Sponge .schem. Якщо архів ресурсів не вибрано, застосунок завантажить офіційний клієнтський JAR Mojang і збереже його в локальний кеш.",
@@ -82,7 +84,8 @@ public sealed partial class MainWindow : Window
         SceneViewport.Camera = CreateCamera(16, 16, 16);
         Closed += (_, _) =>
         {
-            _resourcePack?.Dispose();
+            _manualResourcePack?.Dispose();
+            _automaticResourcePack?.Dispose();
             _effectsManager.Dispose();
         };
     }
@@ -106,8 +109,11 @@ public sealed partial class MainWindow : Window
 
             StatusText.Text = string.Format(UiText.Get("Читаю ресурси з {0}…", "Reading resources from {0}…"), file.Name);
             var selectedPack = await Task.Run(() => MinecraftResourcePack.Open(file.Path));
-            _resourcePack?.Dispose();
-            _resourcePack = selectedPack;
+            _manualResourcePack?.Dispose();
+            _manualResourcePack = selectedPack;
+            _automaticResourcePack?.Dispose();
+            _automaticResourcePack = null;
+            _automaticResourceVersion = null;
             ResourcePackText.Text = string.Format(UiText.Get("Ресурси: {0}", "Resources: {0}"), selectedPack.Name);
             StatusText.Text = _schematic is null
                 ? UiText.Get("Ресурсний пакет вибрано. Тепер відкрийте .schem.", "Resource archive selected. Now open a .schem file.")
@@ -115,7 +121,7 @@ public sealed partial class MainWindow : Window
         }
         catch (ResourcePackException exception)
         {
-            StatusText.Text = UiText.Get($"Не вдалося використати ресурсний пакет: {exception.Message}", "Could not read the selected resource archive. Choose a valid client JAR or resource-pack ZIP.");
+            StatusText.Text = UiText.Get($"Не вдалося використати ресурсний пакет: {exception.Message}", "Could not read the selected resource archive. Choose a full client JAR or a ZIP with the complete Minecraft assets.");
         }
         catch (UnauthorizedAccessException)
         {
@@ -171,20 +177,29 @@ public sealed partial class MainWindow : Window
                 return;
             }
 
-            var selectedPack = _resourcePack;
+            var selectedPack = _manualResourcePack;
+            var usedAutomaticResources = selectedPack is null;
             AutoLoadedResourcePack? autoLoad = null;
             if (selectedPack is null)
             {
-                var progress = new Progress<string>(message =>
+                if (_automaticResourcePack is not null &&
+                    _automaticResourceVersion == versionSelection.VersionId)
                 {
-                    DispatcherQueue.TryEnqueue(() => StatusText.Text = message);
-                });
-                autoLoad = await _resourceDownloader.OpenForVersionAsync(
-                    versionSelection.VersionId,
-                    versionSelection.SelectionNote,
-                    progress);
-                selectedPack = autoLoad.ResourcePack;
-                pendingAutoPack = selectedPack;
+                    selectedPack = _automaticResourcePack;
+                }
+                else
+                {
+                    var progress = new Progress<string>(message =>
+                    {
+                        DispatcherQueue.TryEnqueue(() => StatusText.Text = message);
+                    });
+                    autoLoad = await _resourceDownloader.OpenForVersionAsync(
+                        versionSelection.VersionId,
+                        versionSelection.SelectionNote,
+                        progress);
+                    selectedPack = autoLoad.ResourcePack;
+                    pendingAutoPack = selectedPack;
+                }
             }
 
             StatusText.Text = string.Format(UiText.Get("Будую текстуровану сцену з {0}…", "Building textured scene from {0}…"), selectedPack?.Name);
@@ -213,10 +228,12 @@ public sealed partial class MainWindow : Window
 
             if (pendingAutoPack is not null)
             {
-                _resourcePack?.Dispose();
-                _resourcePack = pendingAutoPack;
+                var loadedVersion = autoLoad!.VersionId;
+                _automaticResourcePack?.Dispose();
+                _automaticResourcePack = pendingAutoPack;
+                _automaticResourceVersion = loadedVersion;
                 pendingAutoPack = null;
-                ResourcePackText.Text = string.Format(UiText.Get("Автоматичні ресурси: Minecraft {0}", "Automatic resources: Minecraft {0}"), autoLoad!.VersionId);
+                ResourcePackText.Text = string.Format(UiText.Get("Автоматичні ресурси: Minecraft {0}", "Automatic resources: Minecraft {0}"), loadedVersion);
             }
 
             SceneViewport.Items.Clear();
@@ -278,11 +295,12 @@ public sealed partial class MainWindow : Window
                 string.Format(UiText.Get("Локальний початок: (0, 0, 0)\nЗсув вставлення: ({0}, {1}, {2})\n", "Local origin: (0, 0, 0)\nPaste offset: ({0}, {1}, {2})\n"), openedSchematic.OffsetX, openedSchematic.OffsetY, openedSchematic.OffsetZ) +
                 $"Sponge v{openedSchematic.FormatVersion} · {dataVersion}\n" +
                 string.Format(UiText.Get("Версія для ресурсів: Minecraft {0}", "Resource version: Minecraft {0}"), versionSelection.VersionId);
+            var materialCounts = openedSchematic.MaterialCounts;
             MaterialCountText.Text = string.Format(
-                UiText.Get("Типів блоків: {0} · непорожніх блоків: {1:N0}", "Block types: {0} · non-air blocks: {1:N0}"),
-                openedSchematic.BlockCounts.Count,
+                UiText.Get("Матеріалів: {0} · непорожніх блоків: {1:N0}", "Materials: {0} · non-air blocks: {1:N0}"),
+                materialCounts.Count,
                 openedSchematic.NonAirBlockCount);
-            MaterialList.ItemsSource = openedSchematic.BlockCounts
+            MaterialList.ItemsSource = materialCounts
                 .OrderByDescending(pair => pair.Value)
                 .ThenBy(pair => pair.Key, StringComparer.Ordinal)
                 .Select(pair => $"{pair.Key}  —  {pair.Value.ToString("N0", CultureInfo.CurrentCulture)}")
@@ -293,16 +311,28 @@ public sealed partial class MainWindow : Window
             var missingSummary = missingCount == 0
                 ? string.Empty
                 : string.Format(UiText.Get(" · немає моделі/текстури для {0:N0} блоків ({1})", " · model/texture missing for {0:N0} blocks ({1})"), missingCount, string.Join(", ", sceneResult.Scene.MissingBlocks.Keys.Take(3)));
-            var resourceSummary = autoLoad is null
-                ? string.Format(UiText.Get(
+            string resourceSummary;
+            if (!usedAutomaticResources)
+            {
+                resourceSummary = string.Format(UiText.Get(
                     "Ресурси: {0}. Версію Minecraft {1} вибрано окремо; відповідність цього архіву не перевірена. ",
-                    "Resources: {0}. Minecraft {1} was selected separately; this archive was not version-checked."), selectedPack?.Name, versionSelection.VersionId)
-                : string.Format(UiText.Get(
+                    "Resources: {0}. Minecraft {1} was selected separately; this archive was not version-checked."), selectedPack?.Name, versionSelection.VersionId);
+            }
+            else if (autoLoad is not null)
+            {
+                resourceSummary = string.Format(UiText.Get(
                     "{0} Ресурси Minecraft {1} {2}. ",
                     "{0} Minecraft {1} resources {2}. "),
                     autoLoad.SelectionNote,
                     autoLoad.VersionId,
                     autoLoad.WasCached ? UiText.Get("взято з кешу", "loaded from cache") : UiText.Get("завантажено й перевірено", "downloaded and verified"));
+            }
+            else
+            {
+                resourceSummary = string.Format(UiText.Get(
+                    "Ресурси Minecraft {0} уже відкрито в цьому сеансі. ",
+                    "Minecraft {0} resources are already open in this session. "), versionSelection.VersionId);
+            }
 
             StatusText.Text = string.Format(
                 UiText.Get(
@@ -323,7 +353,7 @@ public sealed partial class MainWindow : Window
         }
         catch (ResourcePackException exception)
         {
-            StatusText.Text = UiText.Get($"Помилка ресурсного пакета: {exception.Message}", "The selected resource archive is invalid or does not contain the required Minecraft assets. Choose another archive.");
+            StatusText.Text = UiText.Get($"Помилка ресурсного пакета: {exception.Message}", "The selected resource archive is invalid or does not contain the complete Minecraft assets. Choose a full client JAR or a ZIP with the complete assets.");
         }
         catch (ResourceDownloadException exception)
         {
@@ -358,25 +388,36 @@ public sealed partial class MainWindow : Window
     {
         MinecraftReleaseCatalog? catalog = null;
         string? catalogProblem = null;
-        StatusText.Text = UiText.Get("Перевіряю список стабільних версій Minecraft…", "Checking the list of stable Minecraft releases…");
-        try
+        if (_manualResourcePack is not null)
         {
-            using var catalogTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
-            catalog = await _resourceDownloader.GetStableReleaseCatalogAsync(cancellationToken: catalogTimeout.Token);
+            // The version is only a label when resources are supplied manually,
+            // so do not make the user wait for the online release list.
+            catalog = _resourceDownloader.GetCachedReleaseCatalog();
         }
-        catch (ResourceDownloadException exception)
+        else
         {
-            catalogProblem = exception.Message;
+            StatusText.Text = UiText.Get("Перевіряю список стабільних версій Minecraft…", "Checking the list of stable Minecraft releases…");
+            try
+            {
+                using var catalogTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                catalog = await _resourceDownloader.GetStableReleaseCatalogAsync(cancellationToken: catalogTimeout.Token);
+            }
+            catch (ResourceDownloadException exception)
+            {
+                catalogProblem = exception.Message;
+            }
         }
 
         var releaseIds = catalog?.ReleaseIds.ToList() ?? [];
         const string knownVersion = "1.20.4";
-        var suggestedVersion = schematic.DataVersion == 3700 ? knownVersion : catalog?.LatestReleaseId;
+        var suggestedVersion = schematic.DataVersion == 3700
+            ? knownVersion
+            : catalog?.LatestReleaseId ?? knownVersion;
         if (!releaseIds.Contains(knownVersion, StringComparer.Ordinal))
         {
             releaseIds.Add(knownVersion);
         }
-        if (suggestedVersion is not null && !releaseIds.Contains(suggestedVersion, StringComparer.Ordinal))
+        if (!releaseIds.Contains(suggestedVersion, StringComparer.Ordinal))
         {
             releaseIds.Insert(0, suggestedVersion);
         }
@@ -393,7 +434,7 @@ public sealed partial class MainWindow : Window
             Header = UiText.Get("Версія Minecraft для підтвердження", "Minecraft version to confirm"),
             PlaceholderText = UiText.Get("Наприклад, 1.20.4", "For example, 1.20.4"),
             MaxLength = 64,
-            Text = suggestedVersion ?? string.Empty
+            Text = suggestedVersion
         };
         combo.SelectionChanged += (_, _) =>
         {
@@ -408,14 +449,18 @@ public sealed partial class MainWindow : Window
             : UiText.Get("У файлі немає DataVersion.", "The file has no DataVersion.");
         var versionNote = schematic.DataVersion == 3700
             ? UiText.Get("Це відома версія зі зразків проєкту. Перевірте й підтвердіть або виберіть іншу.", "This is the known version associated with the project's sample files. Confirm it or choose another.")
-            : UiText.Get("Версію гри не вдалося визначити однозначно. Виберіть її вручну; останній реліз є лише пропозицією.", "The game version could not be identified. Choose it manually; the latest release is only a suggestion.");
-        var catalogNote = catalogProblem is not null
+            : UiText.Get("Версію гри не вдалося визначити однозначно. Виберіть її вручну; показане значення є лише пропозицією.", "The game version could not be identified. Choose it manually; the shown value is only a suggestion.");
+        var catalogNote = _manualResourcePack is not null
             ? UiText.Get(
-                $"Список версій не завантажився ({catalogProblem}). Можна ввести ідентифікатор вручну; для автоматичного завантаження він має бути стабільним релізом Mojang.",
-                "The release list could not be loaded. Enter an ID manually; automatic download requires an official Mojang stable release.")
-            : catalog?.IsCached == true
-                ? UiText.Get("Показую останній список релізів із локального кешу.", "Showing the last release list saved in the local cache.")
-                : string.Empty;
+                "Ресурси вибрано вручну; версія потрібна лише для підпису й не впливає на завантаження.",
+                "Resources are selected manually; the version is only a label and does not affect downloading.")
+            : catalogProblem is not null
+                ? UiText.Get(
+                    $"Список версій не завантажився ({catalogProblem}). Можна ввести ідентифікатор вручну; для автоматичного завантаження він має бути стабільним релізом Mojang.",
+                    "The release list could not be loaded. Enter an ID manually; automatic download requires an official Mojang stable release.")
+                : catalog?.IsCached == true
+                    ? UiText.Get("Показую останній список релізів із локального кешу.", "Showing the last release list saved in the local cache.")
+                    : string.Empty;
 
         var content = new StackPanel { Spacing = 10, MinWidth = 440 };
         var validationText = new TextBlock

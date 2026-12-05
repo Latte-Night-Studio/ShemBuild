@@ -206,11 +206,20 @@ public sealed class SchematicReader
         var result = new string[maxIndex + 1];
         foreach (var (state, value) in paletteTag)
         {
-            result[(int)value!] = state;
+            var index = (int)value!;
+            if (result[index] is not null)
+            {
+                throw new SchematicReadException(
+                    $"Палітра містить повторений індекс {index}. Файл пошкоджено; виберіть інший .schem.");
+            }
+
+            result[index] = state;
         }
 
         for (var index = 0; index < result.Length; index++)
         {
+            // Sponge allows unused palette entries. Keep a visible placeholder so a
+            // schematic that references one does not lose the block silently.
             result[index] ??= $"shembuild:missing_palette_entry_{index}";
         }
 

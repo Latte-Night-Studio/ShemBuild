@@ -127,7 +127,22 @@ public sealed class MinecraftSceneBuilder
             return cached;
         }
 
-        var result = _pack is null ? CreateMissingBlock() : ResolveBlockState(state);
+        ResolvedBlock result;
+        try
+        {
+            result = _pack is null ? CreateMissingBlock() : ResolveBlockState(state);
+        }
+        catch (JsonException)
+        {
+            // A malformed third-party blockstate or model must not abort the whole
+            // scene; show it as a missing model and report it in the summary.
+            result = CreateMissingBlock();
+        }
+        catch (InvalidOperationException)
+        {
+            result = CreateMissingBlock();
+        }
+
         _blockCache[state] = result;
         return result;
     }
@@ -176,12 +191,17 @@ public sealed class MinecraftSceneBuilder
             }
         }
 
-        return choiceGroups.Count == 0
-            ? CreateMissingBlock()
-            : new ResolvedBlock(
-                choiceGroups,
-                choiceGroups.Any(group => group.Choices.All(choice => choice.Part.Model.IsFullCube)),
-                false);
+        if (choiceGroups.Count == 0)
+        {
+            return CreateMissingBlock();
+        }
+
+        // A block may hide a neighbor's face only when every selected part is a
+        // full cube with fully opaque textures. Glass, leaves, water and cutout
+        // models must keep the neighboring face visible.
+        var occludesNeighbors = choiceGroups.All(group =>
+            group.Choices.All(choice => IsOpaqueFullCube(choice.Part.Model)));
+        return new ResolvedBlock(choiceGroups, occludesNeighbors, false);
     }
 
     private static JsonElement? ChooseVariant(JsonElement variants, IReadOnlyDictionary<string, string> properties)
@@ -244,8 +264,10 @@ public sealed class MinecraftSceneBuilder
             }
 
             var matches = conditionPart.Value.ValueKind == JsonValueKind.Array
-                ? conditionPart.Value.EnumerateArray().Any(value => value.GetString() == actual)
-                : conditionPart.Value.GetString()?.Split('|').Contains(actual, StringComparer.Ordinal) == true;
+                ? conditionPart.Value.EnumerateArray().Any(value =>
+                    value.ValueKind == JsonValueKind.String && value.GetString() == actual)
+                : conditionPart.Value.ValueKind == JsonValueKind.String &&
+                  conditionPart.Value.GetString()?.Split('|').Contains(actual, StringComparer.Ordinal) == true;
             if (!matches)
             {
                 return false;
@@ -283,7 +305,7 @@ public sealed class MinecraftSceneBuilder
             return;
         }
 
-        var modelName = modelElement.GetString();
+        var modelName = modelElement.ValueKind == JsonValueKind.String ? modelElement.GetString() : null;
         if (string.IsNullOrWhiteSpace(modelName))
         {
             return;
@@ -302,8 +324,8 @@ public sealed class MinecraftSceneBuilder
             return;
         }
 
-        var x = candidate.TryGetProperty("x", out var xElement) ? xElement.GetInt32() : 0;
-        var y = candidate.TryGetProperty("y", out var yElement) ? yElement.GetInt32() : 0;
+        var x = TryGetInt32Property(candidate, "x") ?? 0;
+        var y = TryGetInt32Property(candidate, "y") ?? 0;
         choices.Add(new WeightedModelPart(new ModelPart(model, x, y), weight));
     }
 
@@ -386,7 +408,7 @@ public sealed class MinecraftSceneBuilder
         ResolvedModel? parent = null;
         if (root.TryGetProperty("parent", out var parentElement))
         {
-            var parentName = parentElement.GetString();
+            var parentName = parentElement.ValueKind == JsonValueKind.String ? parentElement.GetString() : null;
             if (!string.IsNullOrWhiteSpace(parentName))
             {
                 parent = ResolveModel(NormalizeResourceLocation(parentName, namespaceName), visiting);
@@ -439,9 +461,9 @@ public sealed class MinecraftSceneBuilder
                 var origin = rotationElement.TryGetProperty("origin", out var originElement) && TryReadVector3(originElement, out var parsedOrigin)
                     ? parsedOrigin
                     : new Vector3(8, 8, 8);
-                var axis = rotationElement.TryGetProperty("axis", out var axisElement) ? axisElement.GetString() ?? "y" : "y";
-                var angle = rotationElement.TryGetProperty("angle", out var angleElement) ? angleElement.GetSingle() : 0f;
-                var rescale = rotationElement.TryGetProperty("rescale", out var rescaleElement) && rescaleElement.GetBoolean();
+                var axis = TryGetStringProperty(rotationElement, "axis") ?? "y";
+                var angle = TryGetSingleProperty(rotationElement, "angle") ?? 0f;
+                var rescale = TryGetBooleanProperty(rotationElement, "rescale");
                 rotation = new ElementRotation(origin, axis, angle, rescale);
             }
 
@@ -449,7 +471,8 @@ public sealed class MinecraftSceneBuilder
             foreach (var property in faceObject.EnumerateObject())
             {
                 if (!TryGetFaceCorners(property.Name, from, to, out var corners) || property.Value.ValueKind != JsonValueKind.Object ||
-                    !property.Value.TryGetProperty("texture", out var textureElement))
+                    !property.Value.TryGetProperty("texture", out var textureElement) ||
+                    textureElement.ValueKind != JsonValueKind.String)
                 {
                     continue;
                 }
@@ -457,9 +480,9 @@ public sealed class MinecraftSceneBuilder
                 var uv = property.Value.TryGetProperty("uv", out var uvElement) && TryReadVector4(uvElement, out var parsedUv)
                     ? parsedUv
                     : DefaultUv(property.Name, from, to);
-                var uvRotation = property.Value.TryGetProperty("rotation", out var faceRotation) ? faceRotation.GetInt32() : 0;
-                var cullFace = property.Value.TryGetProperty("cullface", out var cullElement) ? cullElement.GetString() : null;
-                var tintIndex = property.Value.TryGetProperty("tintindex", out var tintElement) ? tintElement.GetInt32() : (int?)null;
+                var uvRotation = TryGetInt32Property(property.Value, "rotation") ?? 0;
+                var cullFace = TryGetStringProperty(property.Value, "cullface");
+                var tintIndex = TryGetInt32Property(property.Value, "tintindex");
                 faces.Add(new ModelFace(property.Name, corners, uv, uvRotation, cullFace, tintIndex, textureElement.GetString() ?? string.Empty));
             }
 
@@ -572,6 +595,39 @@ public sealed class MinecraftSceneBuilder
         _faceCount++;
     }
 
+    private bool IsOpaqueFullCube(ResolvedModel model)
+    {
+        if (model.OccludesNeighbors is bool cached)
+        {
+            return cached;
+        }
+
+        if (!model.IsFullCube)
+        {
+            model.OccludesNeighbors = false;
+            return false;
+        }
+
+        var hasFace = false;
+        foreach (var element in model.Elements)
+        {
+            foreach (var face in element.Faces)
+            {
+                hasFace = true;
+                var texturePath = ResolveTexturePath(model, face.TextureReference);
+                if (texturePath is null ||
+                    (_textureCache.TryGetValue(texturePath, out var texture) && HasTransparency(texture)))
+                {
+                    model.OccludesNeighbors = false;
+                    return false;
+                }
+            }
+        }
+
+        model.OccludesNeighbors = hasFace;
+        return hasFace;
+    }
+
     private bool NeighborOccludes(Schematic schematic, int x, int y, int z, int plane, string cullFace, ResolvedBlock?[] paletteCache)
     {
         var (dx, dy, dz) = cullFace switch
@@ -596,7 +652,7 @@ public sealed class MinecraftSceneBuilder
         }
 
         var neighbor = paletteCache[paletteIndex] ??= ResolveBlock(schematic.Palette[paletteIndex]);
-        return neighbor.IsFullCube;
+        return neighbor.OccludesNeighbors;
     }
 
     private static ResolvedBlock CreateMissingBlock()
@@ -614,7 +670,7 @@ public sealed class MinecraftSceneBuilder
         var model = new ResolvedModel(new Dictionary<string, string>(), [element], true);
         return new ResolvedBlock(
             [new ModelChoiceGroup([new WeightedModelPart(new ModelPart(model, 0, 0), 1)])],
-            true,
+            false,
             true);
     }
 
@@ -722,7 +778,8 @@ public sealed class MinecraftSceneBuilder
 
     private static Vector4 DefaultUv(string direction, Vector3 from, Vector3 to) => direction switch
     {
-        "down" or "up" => new Vector4(from.X, from.Z, to.X, to.Z),
+        "down" => new Vector4(from.X, 16 - to.Z, to.X, 16 - from.Z),
+        "up" => new Vector4(from.X, from.Z, to.X, to.Z),
         "north" => new Vector4(16 - to.X, 16 - to.Y, 16 - from.X, 16 - from.Y),
         "south" => new Vector4(from.X, 16 - to.Y, to.X, 16 - from.Y),
         "west" => new Vector4(from.Z, 16 - to.Y, to.Z, 16 - from.Y),
@@ -769,19 +826,61 @@ public sealed class MinecraftSceneBuilder
         }
     }
 
+    private static string? TryGetStringProperty(JsonElement element, string propertyName) =>
+        element.ValueKind == JsonValueKind.Object &&
+        element.TryGetProperty(propertyName, out var value) &&
+        value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    private static int? TryGetInt32Property(JsonElement element, string propertyName) =>
+        element.ValueKind == JsonValueKind.Object &&
+        element.TryGetProperty(propertyName, out var value) &&
+        value.TryGetInt32(out var result)
+            ? result
+            : null;
+
+    private static float? TryGetSingleProperty(JsonElement element, string propertyName) =>
+        element.ValueKind == JsonValueKind.Object &&
+        element.TryGetProperty(propertyName, out var value) &&
+        value.TryGetSingle(out var result)
+            ? result
+            : null;
+
+    private static bool TryGetBooleanProperty(JsonElement element, string propertyName) =>
+        element.ValueKind == JsonValueKind.Object &&
+        element.TryGetProperty(propertyName, out var value) &&
+        (value.ValueKind is JsonValueKind.True or JsonValueKind.False) &&
+        value.GetBoolean();
+
     private static bool TryReadVector3(JsonElement element, out Vector3 vector)
     {
         vector = default;
-        if (element.ValueKind != JsonValueKind.Array || element.GetArrayLength() != 3) return false;
-        vector = new Vector3(element[0].GetSingle(), element[1].GetSingle(), element[2].GetSingle());
+        if (element.ValueKind != JsonValueKind.Array || element.GetArrayLength() != 3 ||
+            !element[0].TryGetSingle(out var x) ||
+            !element[1].TryGetSingle(out var y) ||
+            !element[2].TryGetSingle(out var z))
+        {
+            return false;
+        }
+
+        vector = new Vector3(x, y, z);
         return true;
     }
 
     private static bool TryReadVector4(JsonElement element, out Vector4 vector)
     {
         vector = default;
-        if (element.ValueKind != JsonValueKind.Array || element.GetArrayLength() != 4) return false;
-        vector = new Vector4(element[0].GetSingle(), element[1].GetSingle(), element[2].GetSingle(), element[3].GetSingle());
+        if (element.ValueKind != JsonValueKind.Array || element.GetArrayLength() != 4 ||
+            !element[0].TryGetSingle(out var x) ||
+            !element[1].TryGetSingle(out var y) ||
+            !element[2].TryGetSingle(out var z) ||
+            !element[3].TryGetSingle(out var w))
+        {
+            return false;
+        }
+
+        vector = new Vector4(x, y, z, w);
         return true;
     }
 
@@ -880,7 +979,7 @@ public sealed class MinecraftSceneBuilder
         data.Length > 25 && data.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
 
     private readonly record struct MaterialKey(string? TexturePath, Vector4 Tint);
-    private sealed record ResolvedBlock(IReadOnlyList<ModelChoiceGroup> ChoiceGroups, bool IsFullCube, bool IsMissing);
+    private sealed record ResolvedBlock(IReadOnlyList<ModelChoiceGroup> ChoiceGroups, bool OccludesNeighbors, bool IsMissing);
     private sealed record ModelChoiceGroup(IReadOnlyList<WeightedModelPart> Choices)
     {
         public long TotalWeight { get; } = Choices.Sum(choice => (long)choice.Weight);
@@ -890,6 +989,7 @@ public sealed class MinecraftSceneBuilder
     private sealed record ResolvedModel(Dictionary<string, string> Textures, IReadOnlyList<ModelElement> Elements, bool IsFullCube)
     {
         public Dictionary<string, string?> ResolvedTexturePaths { get; } = new(StringComparer.Ordinal);
+        public bool? OccludesNeighbors { get; set; }
     }
     private sealed record ModelElement(Vector3 From, Vector3 To, ElementRotation? Rotation, IReadOnlyList<ModelFace> Faces);
     private sealed record ElementRotation(Vector3 Origin, string Axis, float Angle, bool Rescale);

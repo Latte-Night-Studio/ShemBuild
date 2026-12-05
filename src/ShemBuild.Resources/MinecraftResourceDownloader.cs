@@ -38,7 +38,9 @@ public sealed class MinecraftResourceDownloader
                 releases.Insert(0, latestRelease);
             }
 
-            return new MinecraftReleaseCatalog(latestRelease, releases);
+            var catalog = new MinecraftReleaseCatalog(latestRelease, releases);
+            await TrySaveCachedReleaseCatalogAsync(catalog, cancellationToken).ConfigureAwait(false);
+            return catalog;
         }
         catch (ResourceDownloadException)
         {
@@ -73,6 +75,9 @@ public sealed class MinecraftResourceDownloader
             throw new ResourceDownloadException($"У маніфесті Mojang бракує потрібного поля: {exception.Message}");
         }
     }
+
+    /// <summary>Returns the release list saved by a previous online check, if available.</summary>
+    public MinecraftReleaseCatalog? GetCachedReleaseCatalog() => TryReadCachedReleaseCatalog();
 
     public async Task<AutoLoadedResourcePack> OpenForVersionAsync(
         string versionId,
@@ -132,9 +137,29 @@ public sealed class MinecraftResourceDownloader
             }
 
             // A broken archive could be held open by another process. Give this verified
-            // download a fresh immutable path instead of trying to replace the locked file.
+            // download a fresh immutable path instead of trying to replace the locked file,
+            // but reuse an already verified alternative so failed attempts do not accumulate.
             if (File.Exists(cachePath))
             {
+                foreach (var alternative in Directory.EnumerateFiles(
+                             cacheDirectory,
+                             $"minecraft-{versionId}-{client.Sha1}-*-client.jar")
+                         .OrderByDescending(File.GetLastWriteTimeUtc))
+                {
+                    try
+                    {
+                        if (await MatchesExpectedFileAsync(alternative, client.Size, client.Sha1, cancellationToken).ConfigureAwait(false))
+                        {
+                            progress?.Report(string.Format(Text("Ресурси Minecraft {0} вже є в кеші.", "Minecraft {0} resources are already cached."), versionId));
+                            return new AutoLoadedResourcePack(MinecraftResourcePack.Open(alternative), versionId, true, selectionNote);
+                        }
+                    }
+                    catch (ResourceDownloadException)
+                    {
+                        // Ignore an unreadable alternative and continue with a fresh path.
+                    }
+                }
+
                 cachePath = Path.Combine(cacheDirectory, $"minecraft-{versionId}-{client.Sha1}-{Guid.NewGuid():N}-client.jar");
             }
 
@@ -531,6 +556,52 @@ public sealed class MinecraftResourceDownloader
         }
     }
 
+    private static async Task TrySaveCachedReleaseCatalogAsync(
+        MinecraftReleaseCatalog catalog,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var cacheDirectory = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ShemBuild", "assets");
+            Directory.CreateDirectory(cacheDirectory);
+            var destination = Path.Combine(cacheDirectory, "releases.txt");
+            var temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                var lines = new List<string> { catalog.LatestReleaseId };
+                lines.AddRange(catalog.ReleaseIds.Where(id =>
+                    !string.Equals(id, catalog.LatestReleaseId, StringComparison.Ordinal)));
+                await File.WriteAllTextAsync(temporary, string.Join('\n', lines), cancellationToken).ConfigureAwait(false);
+                File.Move(temporary, destination, overwrite: true);
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(temporary)) File.Delete(temporary);
+                }
+                catch (IOException)
+                {
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
+            }
+        }
+        catch (IOException)
+        {
+            // The catalog cache is only an offline convenience; the live response is usable.
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
     private static MinecraftReleaseCatalog? TryReadCachedReleaseCatalog()
     {
         try
@@ -538,6 +609,20 @@ public sealed class MinecraftResourceDownloader
             var cacheDirectory = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "ShemBuild", "assets");
+            var catalogPath = Path.Combine(cacheDirectory, "releases.txt");
+            if (File.Exists(catalogPath))
+            {
+                var cachedReleases = File.ReadAllLines(catalogPath)
+                    .Select(line => line.Trim())
+                    .Where(line => line.Length > 0 && IsSafeVersionId(line))
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+                if (cachedReleases.Count > 0)
+                {
+                    return new MinecraftReleaseCatalog(cachedReleases[0], cachedReleases, IsCached: true);
+                }
+            }
+
             var path = Path.Combine(cacheDirectory, "latest-release.txt");
             if (!File.Exists(path))
             {
@@ -571,9 +656,9 @@ public sealed class MinecraftResourceDownloader
     }
 
     private static string Text(string ukrainian, string english) =>
-        CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("en", StringComparison.OrdinalIgnoreCase)
-            ? english
-            : ukrainian;
+        CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("uk", StringComparison.OrdinalIgnoreCase)
+            ? ukrainian
+            : english;
 
     private sealed record VersionEntry(string Id, string MetadataUrl);
     private sealed record ClientDownload(string Url, string Sha1, long Size);

@@ -58,7 +58,7 @@ public sealed class MinecraftResourcePack : IDisposable
             if (!entries.ContainsKey("assets/minecraft/blockstates/stone.json") ||
                 !entries.ContainsKey("assets/minecraft/models/block/cube_all.json"))
             {
-                throw new ResourcePackException("У ZIP/JAR не знайдено базові моделі Minecraft. Виберіть клієнтський .jar або ZIP ресурсного пакета з папкою assets.");
+                throw new ResourcePackException("У ZIP/JAR не знайдено базові моделі Minecraft. Потрібен повний клієнтський .jar або ZIP із повним набором assets, а не пакет лише з перевизначеннями.");
             }
 
             return new MinecraftResourcePack(path, stream, archive, entries);
