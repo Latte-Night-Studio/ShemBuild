@@ -12,7 +12,21 @@ dotnet build .\src\ShemBuild.App\ShemBuild.App.csproj -p:Platform=x64
 
 Run the app from Visual Studio, or launch `src\ShemBuild.App\bin\x64\Debug\net10.0-windows10.0.26100.0\ShemBuild.App.exe`. The framework-dependent executable needs the .NET 10 Desktop Runtime.
 
-For early testing, download the self-contained Windows x64 ZIP from [GitHub Releases](https://github.com/Latte-Night-Studio/ShemBuild/releases). Extract the full archive and run `ShemBuild.App.exe`; the package includes the .NET and Windows App SDK runtimes.
+## Install and updates
+
+Download `ShemBuild-Setup-<version>-win-x64.exe` from [GitHub Releases](https://github.com/Latte-Night-Studio/ShemBuild/releases) and run it. The installer is per-user, does not request administrator rights, installs under `%LOCALAPPDATA%\Programs\ShemBuild`, and creates Start Menu and optional desktop shortcuts. The installer is unsigned, so Windows SmartScreen may warn; compare the downloaded file with the SHA-256 digest published with the release.
+
+The app checks GitHub Releases for a newer version at startup and also has an **Updates** button. When an update is available, it shows the release notes, downloads the matching `ShemBuild-Setup-<version>-win-x64.exe` asset, verifies its SHA-256 against the GitHub release digest, and runs the per-user installer silently. The installer closes the running app, replaces the installed files, and restarts the app. Prereleases are included because all current alpha builds are prereleases.
+
+For a portable copy, download `ShemBuild-v<version>-win-x64.zip`, extract the full archive, and run `ShemBuild.App.exe`; the package includes the .NET and Windows App SDK runtimes. The portable copy does not install itself, but its update action installs the per-user app.
+
+To build the installer and portable ZIP locally, install Inno Setup 7 and run:
+
+```powershell
+.\scripts\build-release.ps1 -Version 0.1.0-alpha.7
+```
+
+The script publishes a self-contained win-x64 build, compiles `installer/ShemBuild.iss`, and writes both artifacts plus `SHA256SUMS.txt` to `artifacts/installer/`. Attach both files to the GitHub release; the updater only offers releases that contain the setup asset.
 
 Before rendering, the app asks the user to confirm or choose a stable Minecraft release. `DataVersion` 3700 suggests 1.20.4 because that is the version associated with the current sample files; other values do not have a verified mapping, so the latest stable release is only a suggestion. If no archive is selected, the app downloads the official client JAR for the confirmed release, verifies its SHA-1 and size against Mojang metadata, and caches it under `%LOCALAPPDATA%\ShemBuild\assets`. Offline use can reuse a cached JAR for the chosen release. A manual **Choose resource archive…** override remains available for a client `.jar` or full resource-pack `.zip`; the app cannot confirm that a manually selected archive matches the chosen release.
 

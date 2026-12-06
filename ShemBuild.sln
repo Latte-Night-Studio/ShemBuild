@@ -10,6 +10,8 @@ Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "ShemBuild.Rendering", "src\
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "ShemBuild.Resources", "src\ShemBuild.Resources\ShemBuild.Resources.csproj", "{B9423B79-F5E8-44AD-A5D9-6E5F6838CA12}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "ShemBuild.Updates", "src\ShemBuild.Updates\ShemBuild.Updates.csproj", "{48124474-71CF-425D-B906-786E18D44B82}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -32,5 +34,9 @@ Global
 		{B9423B79-F5E8-44AD-A5D9-6E5F6838CA12}.Debug|x64.Build.0 = Debug|Any CPU
 		{B9423B79-F5E8-44AD-A5D9-6E5F6838CA12}.Release|x64.ActiveCfg = Release|Any CPU
 		{B9423B79-F5E8-44AD-A5D9-6E5F6838CA12}.Release|x64.Build.0 = Release|Any CPU
+		{48124474-71CF-425D-B906-786E18D44B82}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{48124474-71CF-425D-B906-786E18D44B82}.Debug|x64.Build.0 = Debug|Any CPU
+		{48124474-71CF-425D-B906-786E18D44B82}.Release|x64.ActiveCfg = Release|Any CPU
+		{48124474-71CF-425D-B906-786E18D44B82}.Release|x64.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

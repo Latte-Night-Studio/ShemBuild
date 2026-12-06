@@ -11,12 +11,14 @@
     <WindowsPackageType>None</WindowsPackageType>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <Version>0.1.0-alpha.7</Version>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\ShemBuild.Core\ShemBuild.Core.csproj" />
     <ProjectReference Include="..\ShemBuild.Rendering\ShemBuild.Rendering.csproj" />
     <ProjectReference Include="..\ShemBuild.Resources\ShemBuild.Resources.csproj" />
+    <ProjectReference Include="..\ShemBuild.Updates\ShemBuild.Updates.csproj" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.250907003" />
     <PackageReference Include="HelixToolkit.WinUI.SharpDX" Version="3.1.2" />
   </ItemGroup>

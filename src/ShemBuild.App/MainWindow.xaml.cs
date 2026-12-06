@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
+using System.Reflection;
 using System.Text.Json;
 using HelixToolkit.Geometry;
 using HelixToolkit.Maths;
@@ -12,6 +13,7 @@ using Microsoft.UI.Xaml.Input;
 using ShemBuild.Core;
 using ShemBuild.Rendering;
 using ShemBuild.Resources;
+using ShemBuild.Updates;
 using Windows.Storage.Pickers;
 using Windows.System;
 using WinRT.Interop;
@@ -23,10 +25,18 @@ public sealed partial class MainWindow : Window
     private readonly SchematicReader _reader = new();
     private readonly MinecraftResourceDownloader _resourceDownloader = new();
     private readonly DefaultEffectsManager _effectsManager = new();
+    private static readonly SemanticVersion CurrentVersion = GetCurrentVersion();
+    private readonly GitHubUpdateService _updateService = new(includePrerelease: true);
+    private readonly CancellationTokenSource _lifetimeCts = new();
     private MinecraftResourcePack? _manualResourcePack;
     private MinecraftResourcePack? _automaticResourcePack;
     private string? _automaticResourceVersion;
     private Schematic? _schematic;
+    private UpdateInfo? _availableUpdate;
+    private bool _updateCheckInProgress;
+    private bool _updateDownloadInProgress;
+    private bool _autoUpdateCheckStarted;
+    private bool _windowClosed;
 
     public MainWindow()
     {
@@ -35,6 +45,7 @@ public sealed partial class MainWindow : Window
         ResourcePackButton.Content = UiText.Get("Вибрати архів ресурсів…", "Choose resource archive…");
         OpenButton.Content = UiText.Get("Відкрити .schem", "Open .schem");
         FitButton.Content = UiText.Get("Показати всю споруду", "Fit structure");
+        CheckUpdatesButton.Content = UiText.Get("Оновлення", "Updates");
         ResourcePackText.Text = UiText.Get(
             "Ресурси завантажаться автоматично за потреби · кеш у LocalAppData",
             "Resources download when needed · cache in LocalAppData");
@@ -82,12 +93,301 @@ public sealed partial class MainWindow : Window
             Direction = Vector3.Normalize(new Vector3(-1f, -1.5f, -1f))
         });
         SceneViewport.Camera = CreateCamera(16, 16, 16);
+        RootLayout.Loaded += OnRootLayoutLoaded;
         Closed += (_, _) =>
         {
+            _windowClosed = true;
+            _lifetimeCts.Cancel();
+            // A download may still be unwinding; the process is exiting, so
+            // leave the cancellation source and update service to the runtime.
             _manualResourcePack?.Dispose();
             _automaticResourcePack?.Dispose();
             _effectsManager.Dispose();
         };
+    }
+
+    private async void OnRootLayoutLoaded(object sender, RoutedEventArgs e)
+    {
+        RootLayout.Loaded -= OnRootLayoutLoaded;
+        if (_autoUpdateCheckStarted)
+        {
+            return;
+        }
+
+        _autoUpdateCheckStarted = true;
+        try
+        {
+            // Do not compete with startup rendering or a resource download.
+            await Task.Delay(TimeSpan.FromSeconds(3), _lifetimeCts.Token);
+            await CheckForUpdatesAsync(manual: false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async void CheckUpdates_Click(object sender, RoutedEventArgs e)
+    {
+        await CheckForUpdatesAsync(manual: true);
+    }
+
+    private async Task CheckForUpdatesAsync(bool manual)
+    {
+        if (_updateCheckInProgress || _windowClosed)
+        {
+            return;
+        }
+
+        _updateCheckInProgress = true;
+        CheckUpdatesButton.IsEnabled = false;
+        if (manual)
+        {
+            SetUpdateInfo(
+                InfoBarSeverity.Informational,
+                UiText.Get("Перевірка оновлень", "Checking for updates"),
+                UiText.Get("Звертаюся до GitHub Releases…", "Contacting GitHub Releases…"),
+                showAction: false);
+        }
+
+        try
+        {
+            var result = await _updateService.CheckForUpdatesAsync(CurrentVersion, _lifetimeCts.Token);
+            if (_windowClosed)
+            {
+                return;
+            }
+
+            if (result.Update is { } update)
+            {
+                ShowAvailableUpdate(update);
+            }
+            else if (manual)
+            {
+                if (result.Error is not null)
+                {
+                    SetUpdateInfo(
+                        InfoBarSeverity.Warning,
+                        UiText.Get("Не вдалося перевірити оновлення", "Could not check for updates"),
+                        string.Format(
+                            UiText.Get("Перевірте з'єднання з інтернетом і спробуйте ще раз. {0}", "Check the internet connection and try again. {0}"),
+                            result.Error),
+                        showAction: false);
+                }
+                else if (result.LatestVersion is { } latest && latest > CurrentVersion)
+                {
+                    SetUpdateInfo(
+                        InfoBarSeverity.Warning,
+                        UiText.Get("Новіша версія без інсталятора", "Newer version without an installer"),
+                        string.Format(
+                            UiText.Get("Доступна версія {0}, але в ній немає інсталятора Windows x64.", "Version {0} is available, but it has no Windows x64 installer."),
+                            latest),
+                        showAction: false);
+                }
+                else
+                {
+                    SetUpdateInfo(
+                        InfoBarSeverity.Success,
+                        UiText.Get("Оновлень немає", "No updates"),
+                        string.Format(
+                            UiText.Get("У вас остання версія ShemBuild {0}.", "You have the latest ShemBuild version, {0}."),
+                            CurrentVersion),
+                        showAction: false);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception)
+        {
+            if (manual && !_windowClosed)
+            {
+                SetUpdateInfo(
+                    InfoBarSeverity.Warning,
+                    UiText.Get("Не вдалося перевірити оновлення", "Could not check for updates"),
+                    exception.Message,
+                    showAction: false);
+            }
+        }
+        finally
+        {
+            _updateCheckInProgress = false;
+            if (!_windowClosed)
+            {
+                CheckUpdatesButton.IsEnabled = true;
+            }
+        }
+    }
+
+    private void ShowAvailableUpdate(UpdateInfo update)
+    {
+        _availableUpdate = update;
+        UpdateInfoBar.Severity = InfoBarSeverity.Informational;
+        UpdateInfoBar.Title = UiText.Get("Доступне оновлення", "Update available");
+        UpdateInfoBar.Message = string.Format(
+            UiText.Get("Доступна версія {0}; поточна — {1}.", "Version {0} is available; the current version is {1}."),
+            update.Version,
+            CurrentVersion);
+        InstallUpdateButton.Content = UiText.Get("Завантажити й встановити", "Download and install");
+        InstallUpdateButton.IsEnabled = true;
+        InstallUpdateButton.Visibility = Visibility.Visible;
+        UpdateInfoBar.IsOpen = true;
+    }
+
+    private void SetUpdateInfo(InfoBarSeverity severity, string title, string message, bool showAction)
+    {
+        UpdateInfoBar.Severity = severity;
+        UpdateInfoBar.Title = title;
+        UpdateInfoBar.Message = message;
+        InstallUpdateButton.Visibility = showAction ? Visibility.Visible : Visibility.Collapsed;
+        UpdateInfoBar.IsOpen = true;
+    }
+
+    private async void InstallUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        if (_availableUpdate is not { } update || _updateDownloadInProgress || _windowClosed)
+        {
+            return;
+        }
+
+        if (!await ConfirmUpdateAsync(update) || _windowClosed)
+        {
+            return;
+        }
+
+        _updateDownloadInProgress = true;
+        InstallUpdateButton.IsEnabled = false;
+        CheckUpdatesButton.IsEnabled = false;
+        UpdateInfoBar.Severity = InfoBarSeverity.Informational;
+        UpdateInfoBar.Title = UiText.Get("Завантаження оновлення", "Downloading update");
+        UpdateInfoBar.Message = string.Format(
+            UiText.Get("Завантажую інсталятор ShemBuild {0}…", "Downloading the ShemBuild {0} installer…"),
+            update.Version);
+        var progress = new Progress<double>(value =>
+        {
+            if (!_windowClosed)
+            {
+                StatusText.Text = string.Format(
+                    UiText.Get("Завантаження оновлення: {0:N0}%", "Downloading update: {0:N0}%"),
+                    value * 100d);
+            }
+        });
+
+        try
+        {
+            var installerPath = await _updateService.DownloadUpdateAsync(
+                update,
+                UpdateDirectory,
+                progress,
+                _lifetimeCts.Token);
+            if (_windowClosed)
+            {
+                return;
+            }
+
+            StatusText.Text = UiText.Get(
+                "Оновлення завантажено й перевірено. Запускаю інсталятор…",
+                "The update was downloaded and verified. Starting the installer…");
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = installerPath,
+                UseShellExecute = true,
+                Arguments = "/SILENT /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /NORESTART /RESTARTAPP=1"
+            });
+            Close();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception)
+        {
+            if (!_windowClosed)
+            {
+                UpdateInfoBar.Severity = InfoBarSeverity.Error;
+                UpdateInfoBar.Title = UiText.Get("Не вдалося встановити оновлення", "Could not install the update");
+                UpdateInfoBar.Message = string.Format(
+                    UiText.Get("Перевірте з'єднання та спробуйте ще раз. {0}", "Check the connection and try again. {0}"),
+                    exception.Message);
+                InstallUpdateButton.Content = UiText.Get("Спробувати ще раз", "Try again");
+                InstallUpdateButton.Visibility = Visibility.Visible;
+                InstallUpdateButton.IsEnabled = true;
+            }
+        }
+        finally
+        {
+            _updateDownloadInProgress = false;
+            if (!_windowClosed)
+            {
+                InstallUpdateButton.IsEnabled = true;
+                CheckUpdatesButton.IsEnabled = true;
+            }
+        }
+    }
+
+    private async Task<bool> ConfirmUpdateAsync(UpdateInfo update)
+    {
+        var notes = new ScrollViewer
+        {
+            MaxHeight = 360,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(update.Notes)
+                    ? UiText.Get("Нотатки до релізу відсутні.", "No release notes were provided.")
+                    : update.Notes,
+                TextWrapping = TextWrapping.Wrap
+            }
+        };
+
+        var content = new StackPanel { Spacing = 10 };
+        content.Children.Add(new TextBlock
+        {
+            Text = string.Format(
+                UiText.Get("Поточна версія: {0}. Буде встановлено {1}.", "Current version: {0}. Version {1} will be installed."),
+                CurrentVersion,
+                update.Version),
+            TextWrapping = TextWrapping.Wrap
+        });
+        if (update.IsPrerelease)
+        {
+            content.Children.Add(new TextBlock
+            {
+                Text = UiText.Get(
+                    "Це попередня (prerelease) версія. Збережіть потрібні файли перед оновленням.",
+                    "This is a prerelease version. Save any important files before updating."),
+                TextWrapping = TextWrapping.Wrap,
+                Opacity = 0.8
+            });
+        }
+
+        content.Children.Add(notes);
+        var dialog = new ContentDialog
+        {
+            Title = string.Format(
+                UiText.Get("Встановити ShemBuild {0}?", "Install ShemBuild {0}?"),
+                update.Version),
+            Content = content,
+            PrimaryButtonText = UiText.Get("Завантажити й встановити", "Download and install"),
+            CloseButtonText = UiText.Get("Пізніше", "Later"),
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = RootLayout.XamlRoot
+        };
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+    }
+
+    private static string UpdateDirectory => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "ShemBuild",
+        "updates");
+
+    private static SemanticVersion GetCurrentVersion()
+    {
+        var value = typeof(MainWindow).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
+            .InformationalVersion;
+        return SemanticVersion.TryParse(value, out var version)
+            ? version
+            : new SemanticVersion(0, 0, 0);
     }
 
     private async void SelectResourcePack_Click(object sender, RoutedEventArgs e)
