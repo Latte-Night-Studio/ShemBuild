@@ -10,7 +10,7 @@ namespace ShemBuild.Rendering;
 public sealed class MinecraftSceneBuilder
 {
     public const int FaceWarningThreshold = 750_000;
-    private const int AbsoluteFaceSafetyLimit = 2_000_000;
+    private const int AbsoluteFaceSafetyLimit = 5_000_000;
     private const int MaxTextureBytes = 128 * 1024 * 1024;
     private static readonly Vector4 MissingTint = new(0.9f, 0.12f, 0.82f, 1f);
 
@@ -21,6 +21,7 @@ public sealed class MinecraftSceneBuilder
     private readonly HashSet<string> _missingTextures = new(StringComparer.Ordinal);
     private readonly HashSet<string> _statesWithMissingTextures = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _missingBlocks = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _notRenderedBlocks = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Vector4> _blockTintCache = new(StringComparer.Ordinal);
     private MinecraftResourcePack? _pack;
     private int _faceCount;
@@ -37,6 +38,7 @@ public sealed class MinecraftSceneBuilder
         _missingTextures.Clear();
         _statesWithMissingTextures.Clear();
         _missingBlocks.Clear();
+        _notRenderedBlocks.Clear();
         _blockTintCache.Clear();
         _faceCount = 0;
         _textureBytes = 0;
@@ -61,10 +63,15 @@ public sealed class MinecraftSceneBuilder
                     }
 
                     var block = blockModels[paletteIndex] ??= ResolveBlock(state);
-                    if (block.IsMissing)
+                    if (block.Display == BlockDisplay.Missing)
                     {
                         _missingBlocks.TryGetValue(state, out var count);
                         _missingBlocks[state] = count + 1;
+                    }
+                    else if (block.Display == BlockDisplay.NotRendered)
+                    {
+                        _notRenderedBlocks.TryGetValue(state, out var count);
+                        _notRenderedBlocks[state] = count + 1;
                     }
 
                     var blockOrigin = new Vector3(
@@ -117,7 +124,12 @@ public sealed class MinecraftSceneBuilder
             meshes.Add(new RenderMesh(material.TexturePath, textureBytes, material.Tint, hasAlpha, vertices.ToArray()));
         }
 
-        return new RenderScene(meshes, _faceCount, new Dictionary<string, int>(_missingBlocks), pack?.Name);
+        return new RenderScene(
+            meshes,
+            _faceCount,
+            new Dictionary<string, int>(_missingBlocks),
+            new Dictionary<string, int>(_notRenderedBlocks),
+            pack?.Name);
     }
 
     private ResolvedBlock ResolveBlock(string state)
@@ -150,11 +162,12 @@ public sealed class MinecraftSceneBuilder
     private ResolvedBlock ResolveBlockState(string state)
     {
         var (identifier, properties) = ParseBlockState(state);
-        if (identifier.Equals("minecraft:light", StringComparison.Ordinal))
+        if (identifier is "minecraft:light" or "minecraft:barrier")
         {
-            // Vanilla light blocks have no visible geometry. Keep them in the schematic's
-            // block counts, but do not render a missing-model cube or let them occlude neighbors.
-            return new ResolvedBlock([], false, false);
+            // These vanilla blocks have no visible geometry. Keep them in the
+            // schematic's block counts, but do not render a placeholder or let
+            // them occlude neighbors.
+            return new ResolvedBlock([], false, BlockDisplay.Supported);
         }
 
         var (namespaceName, blockName) = SplitResourceLocation(identifier);
@@ -166,12 +179,13 @@ public sealed class MinecraftSceneBuilder
         using var document = JsonDocument.Parse(bytes);
         var root = document.RootElement;
         var choiceGroups = new List<ModelChoiceGroup>();
+        var sawBlockEntityModel = false;
         if (root.TryGetProperty("variants", out var variants) && variants.ValueKind == JsonValueKind.Object)
         {
             var selected = ChooseVariant(variants, properties);
             if (selected is not null)
             {
-                AddApply(choiceGroups, selected.Value, namespaceName);
+                sawBlockEntityModel |= AddApply(choiceGroups, selected.Value, namespaceName);
             }
         }
 
@@ -186,14 +200,21 @@ public sealed class MinecraftSceneBuilder
 
                 if (item.TryGetProperty("apply", out var apply))
                 {
-                    AddApply(choiceGroups, apply, namespaceName);
+                    sawBlockEntityModel |= AddApply(choiceGroups, apply, namespaceName);
                 }
             }
         }
 
         if (choiceGroups.Count == 0)
         {
-            return CreateMissingBlock();
+            // Several vanilla blocks (signs, beds, banners, chests, shulker
+            // boxes, skulls, conduits, fluids and other block entities) have a
+            // blockstate model that only provides a particle texture; the game
+            // draws them with a dedicated entity or fluid renderer. Treat them
+            // as a known unsupported presentation instead of a missing model.
+            return sawBlockEntityModel
+                ? new ResolvedBlock([], false, BlockDisplay.NotRendered)
+                : CreateMissingBlock();
         }
 
         // A block may hide a neighbor's face only when every selected part is a
@@ -201,7 +222,7 @@ public sealed class MinecraftSceneBuilder
         // models must keep the neighboring face visible.
         var occludesNeighbors = choiceGroups.All(group =>
             group.Choices.All(choice => IsOpaqueFullCube(choice.Part.Model)));
-        return new ResolvedBlock(choiceGroups, occludesNeighbors, false);
+        return new ResolvedBlock(choiceGroups, occludesNeighbors, BlockDisplay.Supported);
     }
 
     private static JsonElement? ChooseVariant(JsonElement variants, IReadOnlyDictionary<string, string> properties)
@@ -277,56 +298,68 @@ public sealed class MinecraftSceneBuilder
         return true;
     }
 
-    private void AddApply(List<ModelChoiceGroup> choiceGroups, JsonElement apply, string defaultNamespace)
+    private bool AddApply(List<ModelChoiceGroup> choiceGroups, JsonElement apply, string defaultNamespace)
     {
         var choices = new List<WeightedModelPart>();
+        var sawBlockEntityModel = false;
         if (apply.ValueKind == JsonValueKind.Array)
         {
             foreach (var alternative in apply.EnumerateArray())
             {
-                AddApplyCandidate(choices, alternative, defaultNamespace);
+                sawBlockEntityModel |= AddApplyCandidate(choices, alternative, defaultNamespace);
             }
         }
         else
         {
-            AddApplyCandidate(choices, apply, defaultNamespace);
+            sawBlockEntityModel = AddApplyCandidate(choices, apply, defaultNamespace);
         }
 
         if (choices.Count > 0)
         {
             choiceGroups.Add(new ModelChoiceGroup(choices));
         }
+
+        return sawBlockEntityModel;
     }
 
-    private void AddApplyCandidate(List<WeightedModelPart> choices, JsonElement candidate, string defaultNamespace)
+    private bool AddApplyCandidate(List<WeightedModelPart> choices, JsonElement candidate, string defaultNamespace)
     {
         if (candidate.ValueKind != JsonValueKind.Object || !candidate.TryGetProperty("model", out var modelElement))
         {
-            return;
+            return false;
         }
 
         var modelName = modelElement.ValueKind == JsonValueKind.String ? modelElement.GetString() : null;
         if (string.IsNullOrWhiteSpace(modelName))
         {
-            return;
+            return false;
         }
 
         var weight = 1;
         if (candidate.TryGetProperty("weight", out var weightElement) &&
             (!weightElement.TryGetInt32(out weight) || weight <= 0))
         {
-            return;
+            return false;
         }
 
         var model = ResolveModel(NormalizeResourceLocation(modelName, defaultNamespace), new HashSet<string>(StringComparer.Ordinal));
-        if (model is null || model.Elements.Count == 0)
+        if (model is null)
         {
-            return;
+            return false;
+        }
+
+        if (model.Elements.Count == 0)
+        {
+            // Vanilla block-entity models provide only a particle texture. A
+            // geometryless model without one is more likely a broken custom
+            // model, so let it fall through to the missing-model placeholder.
+            return model.Textures.ContainsKey("particle");
         }
 
         var x = TryGetInt32Property(candidate, "x") ?? 0;
         var y = TryGetInt32Property(candidate, "y") ?? 0;
         choices.Add(new WeightedModelPart(new ModelPart(model, x, y), weight));
+        return false;
     }
 
     private static ModelPart ChooseModelPart(ModelChoiceGroup group, int x, int y, int z, uint stateHash, int groupIndex)
@@ -671,7 +704,7 @@ public sealed class MinecraftSceneBuilder
         return new ResolvedBlock(
             [new ModelChoiceGroup([new WeightedModelPart(new ModelPart(model, 0, 0), 1)])],
             false,
-            true);
+            BlockDisplay.Missing);
     }
 
     private static bool IsFullCubeElement(ModelElement element) =>
@@ -979,7 +1012,8 @@ public sealed class MinecraftSceneBuilder
         data.Length > 25 && data.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
 
     private readonly record struct MaterialKey(string? TexturePath, Vector4 Tint);
-    private sealed record ResolvedBlock(IReadOnlyList<ModelChoiceGroup> ChoiceGroups, bool OccludesNeighbors, bool IsMissing);
+    private enum BlockDisplay { Supported, Missing, NotRendered }
+    private sealed record ResolvedBlock(IReadOnlyList<ModelChoiceGroup> ChoiceGroups, bool OccludesNeighbors, BlockDisplay Display);
     private sealed record ModelChoiceGroup(IReadOnlyList<WeightedModelPart> Choices)
     {
         public long TotalWeight { get; } = Choices.Sum(choice => (long)choice.Weight);

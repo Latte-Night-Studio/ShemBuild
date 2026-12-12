@@ -15,4 +15,5 @@ public sealed record RenderScene(
     IReadOnlyList<RenderMesh> Meshes,
     int ExposedFaces,
     IReadOnlyDictionary<string, int> MissingBlocks,
+    IReadOnlyDictionary<string, int> NotRenderedBlocks,
     string? ResourcePackName);

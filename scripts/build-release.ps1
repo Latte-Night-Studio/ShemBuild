@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Version = "0.1.0-alpha.7",
+    [string]$Version = "0.1.0-alpha.8",
     [string]$Configuration = "Release",
     [string]$Runtime = "win-x64",
     [string]$Dotnet = "",
@@ -41,7 +41,7 @@ if (-not $Iscc) {
 }
 
 if ($Version -notmatch "^(?<core>\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?$") {
-    throw "Version must be a semantic version without build metadata, for example 0.1.0-alpha.7."
+    throw "Version must be a semantic version without build metadata, for example 0.1.0-alpha.8."
 }
 $numericCore = $Matches["core"]
 $versionInfoVersion = "$numericCore.0"

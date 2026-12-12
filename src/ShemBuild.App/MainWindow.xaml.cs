@@ -608,9 +608,40 @@ public sealed partial class MainWindow : Window
 
             var memoryMb = (readResult.AllocatedBytes + sceneResult.AllocatedBytes) / (1024d * 1024d);
             var missingCount = sceneResult.Scene.MissingBlocks.Values.Sum();
+            var notRenderedCount = sceneResult.Scene.NotRenderedBlocks.Values.Sum();
             var missingSummary = missingCount == 0
                 ? string.Empty
-                : string.Format(UiText.Get(" · немає моделі/текстури для {0:N0} блоків ({1})", " · model/texture missing for {0:N0} blocks ({1})"), missingCount, string.Join(", ", sceneResult.Scene.MissingBlocks.Keys.Take(3)));
+                : string.Format(
+                    UiText.Get(" · немає моделі/текстури для {0:N0} блоків ({1})", " · model/texture missing for {0:N0} blocks ({1})"),
+                    missingCount,
+                    string.Join(", ", sceneResult.Scene.MissingBlocks.Keys.Take(3)));
+            var notRenderedSummary = notRenderedCount == 0
+                ? string.Empty
+                : string.Format(
+                    UiText.Get(" · не відображено {0:N0} блоків спеціальних моделей/рідин ({1})", " · {0:N0} special-model/fluid blocks not displayed ({1})"),
+                    notRenderedCount,
+                    string.Join(", ", sceneResult.Scene.NotRenderedBlocks.Keys.Take(3)));
+
+            var renderNotes = new List<string>();
+            if (missingCount > 0)
+            {
+                renderNotes.Add(string.Format(
+                    UiText.Get("Немає моделі або текстури для {0:N0} блоків: {1}.", "Missing model or texture for {0:N0} blocks: {1}."),
+                    missingCount,
+                    string.Join(", ", sceneResult.Scene.MissingBlocks.Keys.Take(5))));
+            }
+
+            if (notRenderedCount > 0)
+            {
+                renderNotes.Add(string.Format(
+                    UiText.Get(
+                        "Не відображено {0:N0} блоків зі спеціальними моделями або рідинами (таблички, ліжка, банери, вода тощо). Дані цих блоків залишаються у списку матеріалів.",
+                        "Not displayed: {0:N0} blocks use special entity or fluid models (signs, beds, banners, water, and similar). Their data remains in the material list."),
+                    notRenderedCount));
+            }
+
+            RenderNotesText.Text = string.Join("\n\n", renderNotes);
+            RenderNotesText.Visibility = renderNotes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             string resourceSummary;
             if (!usedAutomaticResources)
             {
@@ -642,8 +673,8 @@ public sealed partial class MainWindow : Window
                 openedSchematic.NonAirBlockCount, openedSchematic.FormatVersion,
                 readResult.Elapsed.TotalMilliseconds, sceneResult.Elapsed.TotalMilliseconds,
                 exposedFaces, uiPreparation.Elapsed.TotalMilliseconds, memoryMb) +
-                performanceWarning + resourceSummary + missingSummary +
-                UiText.Get("Вихідний файл не змінювався.", "The source file was not modified.");
+                performanceWarning + resourceSummary + missingSummary + notRenderedSummary +
+                " " + UiText.Get("Вихідний файл не змінювався.", "The source file was not modified.");
         }
         catch (SchematicReadException exception)
         {

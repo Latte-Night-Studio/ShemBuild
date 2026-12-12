@@ -8,7 +8,7 @@ ShemBuild __VERSION__ — рання alpha-збірка для Windows x64
 
 Відкрийте Java Edition файл .schem і підтвердьте або виберіть версію Minecraft. Ресурси Mojang завантажуються за потреби й зберігаються в локальному кеші. Перегляд не змінює вихідний файл.
 
-Обмеження: у зразку PantheonTemple 24 блоки з окремими моделями сутностей досі не мають геометрії. Сумісність із конкретними версіями Minecraft не заявляється; після 750 000 відкритих граней застосунок показує попередження й продовжує рендеринг до 2 000 000 граней.
+Обмеження: блоки зі спеціальними моделями сутностей або рідин (таблички, ліжка, банери, вода тощо) не мають геометрії в ресурсному пакеті; застосунок позначає їх як «не відображено», а їхні кількості лишаються в списку матеріалів. У перевірених 11 зразках не було відсутніх моделей чи текстур. Сумісність із конкретними версіями Minecraft не заявляється. Після 750 000 відкритих граней застосунок показує попередження й продовжує рендеринг до аварійної межі 5 000 000 граней; найбільший перевірений зразок має 2 269 856 граней.
 
 ---
 
@@ -22,4 +22,4 @@ The app checks GitHub Releases at startup and from the Updates button. It downlo
 
 Open a Java Edition .schem file and confirm or choose the Minecraft version. Mojang resources are downloaded when needed and kept in the local cache. Viewing a schematic never modifies the source file.
 
-Limitation: in PantheonTemple, 24 blocks with separate entity models still have no geometry. Compatibility with specific Minecraft versions is not claimed; above 750,000 exposed faces the app shows a warning and continues rendering up to 2,000,000 faces.
+Limitation: blocks with special entity or fluid models (signs, beds, banners, water, and similar) have no geometry in the resource pack; the app reports them as not displayed while keeping their counts in the material list. The 11 checked samples had no missing models or textures. Compatibility with specific Minecraft versions is not claimed. Above 750,000 exposed faces the app shows a warning and continues rendering up to the 5,000,000-face emergency ceiling; the largest checked sample has 2,269,856 faces.
