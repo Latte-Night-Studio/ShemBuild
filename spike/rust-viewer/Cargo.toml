@@ -1,0 +1,23 @@
+[package]
+name = "shembuild-rust-viewer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+bytemuck = { version = "1.24", features = ["derive"] }
+flate2 = "1.1"
+glam = "0.34"
+image = { version = "0.25", default-features = false, features = ["png"] }
+log = "0.4"
+memory-stats = "1.2"
+pollster = "0.4"
+serde_json = "1.0"
+wgpu = "31.0.1"
+winit = "0.30.13"
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
