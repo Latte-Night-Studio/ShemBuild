@@ -1,30 +1,28 @@
 [CmdletBinding()]
 param(
-    [string]$Version = "0.1.0-alpha.8",
-    [string]$Configuration = "Release",
-    [string]$Runtime = "win-x64",
-    [string]$Dotnet = "",
+    [string]$Version = "0.1.0-alpha.9",
+    [string]$Cargo = "",
     [string]$Iscc = ""
 )
 
 $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$project = Join-Path $repoRoot "src\ShemBuild.App\ShemBuild.App.csproj"
+$cargoManifest = Join-Path $repoRoot "Cargo.toml"
 $installerScript = Join-Path $repoRoot "installer\ShemBuild.iss"
 
-if (-not $Dotnet) {
-    $Dotnet = Get-Command dotnet -ErrorAction SilentlyContinue |
+if (-not $Cargo) {
+    $Cargo = Get-Command cargo -ErrorAction SilentlyContinue |
         Select-Object -First 1 -ExpandProperty Source
 }
-if (-not $Dotnet) {
-    $candidate = Join-Path $env:LOCALAPPDATA "dotnet10\dotnet.exe"
+if (-not $Cargo) {
+    $candidate = Join-Path $env:USERPROFILE ".cargo\bin\cargo.exe"
     if (Test-Path $candidate) {
-        $Dotnet = $candidate
+        $Cargo = $candidate
     }
 }
-if (-not $Dotnet -or -not (Test-Path $Dotnet)) {
-    throw "The .NET SDK was not found. Install the .NET 10 SDK or pass -Dotnet <path>."
+if (-not $Cargo -or -not (Test-Path $Cargo)) {
+    throw "The Rust toolchain (cargo) was not found. Install it with rustup or pass -Cargo <path>."
 }
 
 if (-not $Iscc) {
@@ -41,14 +39,20 @@ if (-not $Iscc) {
 }
 
 if ($Version -notmatch "^(?<core>\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?$") {
-    throw "Version must be a semantic version without build metadata, for example 0.1.0-alpha.8."
+    throw "Version must be a semantic version without build metadata, for example 0.1.0-alpha.9."
 }
 $numericCore = $Matches["core"]
 $versionInfoVersion = "$numericCore.0"
 
+$manifestVersion = (Select-String -Path $cargoManifest -Pattern '^version\s*=\s*"([^"]+)"' |
+    Select-Object -First 1).Matches[0].Groups[1].Value
+if ($manifestVersion -ne $Version) {
+    throw "Cargo.toml declares version $manifestVersion, but -Version is $Version. Update the package version first; the app reports its Cargo version to the updater."
+}
+
 $artifacts = Join-Path $repoRoot "artifacts"
 $publishRoot = Join-Path $artifacts "publish"
-$publishDir = Join-Path $publishRoot "ShemBuild-$Version-$Runtime"
+$publishDir = Join-Path $publishRoot "ShemBuild-$Version-win-x64"
 $installerDir = Join-Path $artifacts "installer"
 $setupPath = Join-Path $installerDir "ShemBuild-Setup-$Version-win-x64.exe"
 $zipPath = Join-Path $installerDir "ShemBuild-v$Version-win-x64.zip"
@@ -64,25 +68,20 @@ if (Test-Path $zipPath) {
     Remove-Item -Force $zipPath
 }
 
-Write-Host "Publishing ShemBuild $Version ($Runtime)..."
-& $Dotnet publish $project `
-    -c $Configuration `
-    -r $Runtime `
-    --self-contained true `
-    -p:Platform=x64 `
-    -p:WindowsAppSDKSelfContained=true `
-    -p:PublishSingleFile=false `
-    -p:PublishTrimmed=false `
-    -p:Version=$Version `
-    -o $publishDir
+Write-Host "Building ShemBuild $Version (win-x64)..."
+& $Cargo build --release --manifest-path $cargoManifest
 if ($LASTEXITCODE -ne 0) {
-    throw "dotnet publish failed with exit code $LASTEXITCODE."
+    throw "cargo build failed with exit code $LASTEXITCODE."
 }
 
-$appExe = Join-Path $publishDir "ShemBuild.App.exe"
-if (-not (Test-Path $appExe)) {
-    throw "Published application executable was not found at $appExe."
+$builtExe = Join-Path $repoRoot "target\release\shembuild-app.exe"
+if (-not (Test-Path $builtExe)) {
+    throw "Release executable was not found at $builtExe."
 }
+
+New-Item -ItemType Directory -Force -Path $publishDir | Out-Null
+$appExe = Join-Path $publishDir "ShemBuild.App.exe"
+Copy-Item -Path $builtExe -Destination $appExe -Force
 
 $readmeTemplate = Join-Path $repoRoot "installer\README-ALPHA.txt"
 $readme = [System.IO.File]::ReadAllText($readmeTemplate, [System.Text.Encoding]::UTF8)

@@ -2,7 +2,7 @@ ShemBuild __VERSION__ — рання alpha-збірка для Windows x64
 
 Встановлення
 1. Запустіть ShemBuild-Setup-__VERSION__-win-x64.exe. Інсталятор встановлюється для поточного користувача й не потребує прав адміністратора.
-2. Або розпакуйте повний ZIP у теку й запустіть ShemBuild.App.exe. Не переносьте exe окремо від інших файлів.
+2. Або розпакуйте ZIP і запустіть ShemBuild.App.exe — це єдиний самодостатній файл, додаткові рантайми не потрібні.
 
 Застосунок перевіряє GitHub Releases під час запуску та за кнопкою «Оновлення». Оновлення завантажується з GitHub, звіряється за SHA-256 і встановлюється з перезапуском застосунку. Інсталятор не підписаний сертифікатом, тому SmartScreen може попередити; порівняйте SHA-256 із даними релізу.
 
@@ -16,7 +16,7 @@ ShemBuild __VERSION__ — early alpha for Windows x64
 
 Installation
 1. Run ShemBuild-Setup-__VERSION__-win-x64.exe. The installer is per-user and does not require administrator rights.
-2. Alternatively, extract the complete ZIP to a folder and run ShemBuild.App.exe. Keep the other files beside it.
+2. Alternatively, extract the ZIP and run ShemBuild.App.exe — it is a single self-contained executable and needs no additional runtimes.
 
 The app checks GitHub Releases at startup and from the Updates button. It downloads an update from GitHub, verifies its SHA-256, and installs it with an app restart. The installer is unsigned, so SmartScreen may warn; compare its SHA-256 with the release data.
 

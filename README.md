@@ -1,16 +1,23 @@
 # ShemBuild
 
-ShemBuild is a Windows application for inspecting Minecraft schematics. **Stage 0 is complete. Stage 1, the Java `.schem` viewer MVP, is implemented and has passed the repository sample checks; final user confirmation is pending.** The parser and renderer remain experimental; see the [compatibility matrix](COMPATIBILITY.md) before relying on a format or Minecraft version.
+ShemBuild is a Windows application for inspecting Minecraft schematics. **Stage 0 is complete. Stage 1, the Java `.schem` viewer MVP, was implemented on C# and is being migrated to Rust; final user confirmation is pending.** The parser and renderer remain experimental; see the [compatibility matrix](COMPATIBILITY.md) before relying on a format or Minecraft version.
 
-## Prototype setup
+## Build and run
 
-The prototype uses C# / .NET 10, WinUI 3, and HelixToolkit.WinUI.SharpDX. Build it on Windows with the .NET 10 SDK, the Windows SDK 10.0.26100, and the WinUI application-development workload installed.
+The current build is a native Rust application (edition 2024) built with `winit`, `wgpu`, and `egui`. Install the Rust toolchain with the MSVC build tools, then:
 
 ```powershell
-dotnet build .\src\ShemBuild.App\ShemBuild.App.csproj -p:Platform=x64
+cargo build --release
 ```
 
-Run the app from Visual Studio, or launch `src\ShemBuild.App\bin\x64\Debug\net10.0-windows10.0.26100.0\ShemBuild.App.exe`. The framework-dependent executable needs the .NET 10 Desktop Runtime.
+Run `target\release\shembuild-app.exe`, optionally with a schematic path, a cached or manual client JAR, and `--headless`:
+
+```powershell
+.\target\release\shembuild-app.exe .\schematic\THSCHUTT_PantheonTemple(1-1)_SCHEM1v1.20.4.schem --jar "C:\path\to\client.jar"
+.\target\release\shembuild-app.exe .\schematic\THSCHUTT_PantheonTemple(1-1)_SCHEM1v1.20.4.schem --jar "C:\path\to\client.jar" --headless
+```
+
+`--headless` prints read and build timings, face counts, missing and not-rendered states, and allocation figures without opening a window. The C# alpha.8 sources under `src\ShemBuild.App` remain in the repository as the reference implementation until the Rust build reaches parity; they are not part of the current release.
 
 ## Install and updates
 
@@ -18,15 +25,15 @@ Download `ShemBuild-Setup-<version>-win-x64.exe` from [GitHub Releases](https://
 
 The app checks GitHub Releases for a newer version at startup and also has an **Updates** button. When an update is available, it shows the release notes, downloads the matching `ShemBuild-Setup-<version>-win-x64.exe` asset, verifies its SHA-256 against the GitHub release digest, and runs the per-user installer silently. The installer closes the running app, replaces the installed files, and restarts the app. Prereleases are included because all current alpha builds are prereleases.
 
-For a portable copy, download `ShemBuild-v<version>-win-x64.zip`, extract the full archive, and run `ShemBuild.App.exe`; the package includes the .NET and Windows App SDK runtimes. The portable copy does not install itself, but its update action installs the per-user app.
+For a portable copy, download `ShemBuild-v<version>-win-x64.zip`, extract it, and run `ShemBuild.App.exe`; it is a single self-contained executable with no .NET or Windows App SDK runtime dependency. The portable copy does not install itself, but its update action installs the per-user app.
 
 To build the installer and portable ZIP locally, install Inno Setup 7 and run:
 
 ```powershell
-.\scripts\build-release.ps1 -Version 0.1.0-alpha.8
+.\scripts\build-release.ps1 -Version 0.1.0-alpha.9
 ```
 
-The script publishes a self-contained win-x64 build, compiles `installer/ShemBuild.iss`, and writes both artifacts plus `SHA256SUMS.txt` to `artifacts/installer/`. Attach both files to the GitHub release; the updater only offers releases that contain the setup asset.
+The script builds the release binary with `cargo build --release`, copies it as `ShemBuild.App.exe`, compiles `installer/ShemBuild.iss`, and writes both artifacts plus `SHA256SUMS.txt` to `artifacts/installer/`. The `-Version` value must match the version in `Cargo.toml`, because the app reports that version to the updater. Attach both files to the GitHub release; the updater only offers releases that contain the setup asset.
 
 Before rendering, the app asks the user to confirm or choose a stable Minecraft release. `DataVersion` 3700 suggests 1.20.4 because that is the version associated with the current sample files; other values do not have a verified mapping, so the latest stable release is only a suggestion. If no archive is selected, the app downloads the official client JAR for the confirmed release, verifies its SHA-1 and size against Mojang metadata, and caches it under `%LOCALAPPDATA%\ShemBuild\assets`. Offline use can reuse a cached JAR for the chosen release. A manual **Choose resource archive…** override remains available for a client `.jar` or full resource-pack `.zip`; the app cannot confirm that a manually selected archive matches the chosen release.
 
@@ -40,9 +47,11 @@ Before rendering, the app asks the user to confirm or choose a stable Minecraft 
 - Automatically downloaded assets come from Mojang's official version manifest and stay in the local app cache; the app does not bundle them with the project. The renderer does not validate overall compatibility between a resource version and a schematic's `DataVersion`, or claim compatibility with a Minecraft release.
 - Input is read-only. The prototype never saves to or modifies the selected file.
 - Prototype limits: compressed file 64 MB, expanded NBT 128 MB, 20,000,000 block positions, 65,536 palette entries, and an emergency ceiling of 5,000,000 exposed faces. Above 750,000 faces the app warns that rendering may be slow or unstable, then continues. The ceiling is a safety guard, not a tested capacity limit.
-- The viewport displays the live frame rate. The status line records elapsed import/mesh-build time and approximate managed bytes allocated for that operation.
+- The viewport displays the live frame rate. The status line records elapsed import/mesh-build time and the approximate bytes allocated during those operations.
 
 ## Stage 0 evaluation and result
+
+The measurements in this section describe the C# reference build (alpha.2–alpha.8) and the Stage 0 probe. The Rust build reproduces the same scene geometry on the repository samples; its own verification is recorded in the changelog.
 
 The workspace includes 11 example `.schem` files under `schematic/`; their filenames reference Java 1.20.4. All 11 passed a one-off C# reader run. The files contain GZip NBT Sponge v3, `DataVersion` 3700, and volumes from 312,832 to 16,121,388 positions. This Stage 0 reader probe predates the Stage 1 viewer builds and is sample evidence only; see [COMPATIBILITY.md](COMPATIBILITY.md).
 

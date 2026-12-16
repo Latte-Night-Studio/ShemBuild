@@ -84,28 +84,16 @@ Rust costs and gaps:
 - no test suite; verification is sample-based and covers Minecraft 1.20.4
   assets only.
 
-## Recommendation
+## Recommendation and decision
 
-Do **not** replace the C#/WinUI 3 stack for the current MVP or the next planned
-stages. The existing application already has the product plumbing, UI,
-localization, accessibility, installer, and release history that this spike
-does not attempt. The Rust performance advantage is real but concentrated in
-large scenes and memory use, while the fixed startup cost and missing product
-surface would add significant work.
+Initial spike recommendation: keep C#/WinUI 3 unless memory, large-scene load
+time, or deployment weight justified the UI migration cost.
 
-Revisit the decision if one of these becomes true:
-
-1. multi-million-face schematics become a core, everyday use case;
-2. C# process memory above roughly 2 GB or load times above roughly 5 s are
-   observed on target hardware;
-3. WinUI 3 becomes a blocking constraint (stability, deployment, or a
-   cross-platform requirement).
-
-If the scene builder remains the bottleneck, first try optimizing the C# path
-(chunked or streamed scene preparation, lighter texture/GPU handoff) before
-committing to a rewrite. A later hybrid option -- Rust scene/mesh library behind
-a small C ABI with the existing C# UI -- is possible but adds interop,
-toolchain, and crash-boundary complexity.
-
-Any stack change requires a separate decision and updates to `DESIGN.md`,
-`ROADMAP.md`, and `CHANGELOG.md`; this spike does not change them.
+**Project decision (2026-12-12):** migrate the shipping application to Rust +
+`winit` + `wgpu` + `egui`. The 2.7-3.1x memory reduction on large scenes, faster
+end-to-end opening of multi-million-face schematics, identical scene output, and
+elimination of the .NET / Windows App SDK runtime dependency were chosen over
+keeping the WinUI 3 shell. Stage 1 remains open until the full MVP product
+surface (file dialogs, version confirmation, Mojang asset downloader/cache,
+materials panel, uk/en localization, Windows light/dark theme, in-app updater,
+and Inno Setup installer) is ported and verified on the repository samples.
