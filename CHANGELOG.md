@@ -4,6 +4,23 @@
 
 ## [Unreleased]
 
+### Added
+
+- Stage 2: Bedrock Edition schematic support with multi-format reader:
+  - `.mcstructure` (Bedrock structure files) — versions 1 and 2, little-endian NBT, optional zlib compression
+  - Legacy `.schematic` (MCEdit format) — GZIP compressed, numeric block IDs with data values, AddBlocks support
+  - Java `.nbt` (vanilla structure blocks) — GZIP compressed, big-endian NBT, block state palette
+  - Format auto-detection by file extension (`detect_format`) and dispatching to appropriate parser
+  - Little-endian NBT reader (`LeReader`) for Bedrock formats in `nbt.rs`
+  - New modules: `schematic_bedrock.rs`, `schematic_legacy.rs`
+- `SchematicFormat` enum for tracking which format was loaded
+- All 11 existing Sponge `.schem` samples continue to pass with identical face counts and zero missing blocks
+
+### Changed
+
+- `schematic::read()` now dispatches based on file extension to the appropriate parser
+- NBT parsing now supports both big-endian (Java) and little-endian (Bedrock) encodings
+
 ## [0.1.0-alpha.9] - 2026-12-17
 
 ### Added

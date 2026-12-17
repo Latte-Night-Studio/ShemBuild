@@ -7,6 +7,8 @@ mod render;
 mod resources;
 mod scene;
 mod schematic;
+mod schematic_bedrock;
+mod schematic_legacy;
 mod ui_text;
 mod updates;
 

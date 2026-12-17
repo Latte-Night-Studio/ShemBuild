@@ -3,10 +3,12 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use flate2::read::GzDecoder;
 
 use crate::nbt::{self, Nbt};
+use crate::schematic_bedrock;
+use crate::schematic_legacy;
 
 const MAX_COMPRESSED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_EXPANDED_BYTES: usize = 128 * 1024 * 1024;
@@ -52,17 +54,41 @@ impl Schematic {
     }
 }
 
-pub fn read(path: &Path) -> Result<Schematic> {
-    if path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_none_or(|ext| !ext.eq_ignore_ascii_case("schem"))
-    {
-        bail!(
-            "Підтримується лише Sponge Java Edition .schem. Legacy .schematic, .nbt і Bedrock .mcstructure ще не підтримуються."
-        );
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchematicFormat {
+    SpongeSchem,
+    LegacySchematic,
+    BedrockMcstructure,
+    JavaNbt,
+}
 
+pub fn detect_format(path: &Path) -> SchematicFormat {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+
+    match ext.as_deref() {
+        Some("mcstructure") => SchematicFormat::BedrockMcstructure,
+        Some("schematic") => SchematicFormat::LegacySchematic,
+        Some("nbt") => SchematicFormat::JavaNbt,
+        Some("schem") => SchematicFormat::SpongeSchem,
+        _ => SchematicFormat::SpongeSchem, // default assumption
+    }
+}
+
+pub fn read(path: &Path) -> Result<Schematic> {
+    let format = detect_format(path);
+
+    match format {
+        SchematicFormat::BedrockMcstructure => schematic_bedrock::read_bedrock(path),
+        SchematicFormat::LegacySchematic => schematic_legacy::read_legacy(path),
+        SchematicFormat::JavaNbt => read_java_nbt(path),
+        SchematicFormat::SpongeSchem => read_sponge_schem(path),
+    }
+}
+
+fn read_sponge_schem(path: &Path) -> Result<Schematic> {
     let metadata = match fs::metadata(path) {
         Ok(meta) => meta,
         Err(_) => {
@@ -86,7 +112,7 @@ pub fn read(path: &Path) -> Result<Schematic> {
     };
     if compressed.len() < 2 || compressed[0] != 0x1F || compressed[1] != 0x8B {
         bail!(
-            "Файл не є GZip Sponge Java Edition .schem. Legacy .schematic, Bedrock .mcstructure та інші формати не підтримуються."
+            "Файл не є GZip Sponge Java Edition .schem. Перевірте файл або виберіть інший."
         );
     }
 
@@ -215,6 +241,205 @@ pub fn read(path: &Path) -> Result<Schematic> {
         blocks,
         block_counts,
     })
+}
+
+fn read_java_nbt(path: &Path) -> Result<Schematic> {
+    let metadata = fs::metadata(path).with_context(|| {
+        format!("Не вдалося прочитати файл: {}", path.display())
+    })?;
+    if metadata.len() == 0 {
+        bail!("Файл порожній. Виберіть інший файл Java .nbt.");
+    }
+    if metadata.len() > MAX_COMPRESSED_BYTES as u64 {
+        bail!(
+            "Стиснений файл перевищує прототипний ліміт 64 МБ. Для перевірки виберіть меншу схему."
+        );
+    }
+
+    let compressed = fs::read(path).with_context(|| {
+        format!("Не вдалося прочитати файл: {}", path.display())
+    })?;
+
+    // Java .nbt is GZIP compressed
+    let mut decoder = GzDecoder::new(&compressed[..]);
+    let mut expanded = Vec::new();
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        let count = decoder.read(&mut chunk).with_context(|| {
+            "Файл не є коректним GZip-файлом Java .nbt."
+        })?;
+        if count == 0 {
+            break;
+        }
+        if expanded.len() + count > MAX_EXPANDED_BYTES {
+            bail!(
+                "Розпакований файл перевищує прототипний ліміт 128 МБ. Для перевірки виберіть меншу схему."
+            );
+        }
+        expanded.extend_from_slice(&chunk[..count]);
+    }
+
+    let (root_name, root_value) = nbt::read_root(&expanded)
+        .with_context(|| "Не вдалося розпарсити NBT Java .nbt.")?;
+    let root = root_value
+        .as_compound()
+        .ok_or_else(|| anyhow::anyhow!("Файл не починається з кореневого NBT-компаунду (Java .nbt)."))?;
+
+    // Java structure block format
+    let size = root
+        .get("size")
+        .and_then(Nbt::as_list)
+        .ok_or_else(|| anyhow::anyhow!("У файлі відсутній розмір схеми (size)."))?;
+
+    let (width, height, length) = if size.len() >= 3 {
+        let x = size[0].as_i32().ok_or_else(|| anyhow::anyhow!("Некоректний розмір X."))? as usize;
+        let y = size[1].as_i32().ok_or_else(|| anyhow::anyhow!("Некоректний розмір Y."))? as usize;
+        let z = size[2].as_i32().ok_or_else(|| anyhow::anyhow!("Некоректний розмір Z."))? as usize;
+        (x, y, z)
+    } else {
+        bail!("Поле size має бути списком з трьох цілих чисел (Java .nbt).")
+    };
+
+    if width == 0 || height == 0 || length == 0 {
+        bail!("Розміри схеми мають бути більшими за нуль.");
+    }
+    let volume = (width as u64)
+        .saturating_mul(height as u64)
+        .saturating_mul(length as u64);
+    if volume > MAX_VOLUME {
+        bail!(
+            "Схема містить {volume} позицій; прототипний ліміт — {MAX_VOLUME}. Для перевірки виберіть меншу схему."
+        );
+    }
+
+    // palette
+    let palette_tag = root
+        .get("palette")
+        .and_then(Nbt::as_list)
+        .ok_or_else(|| anyhow::anyhow!("У схемі не знайдено палітру блоків (palette)."))?;
+
+    let palette = read_java_nbt_palette(&palette_tag)?;
+
+    // blocks
+    let blocks_tag = root
+        .get("blocks")
+        .and_then(Nbt::as_list)
+        .ok_or_else(|| anyhow::anyhow!("У схемі не знайдено блоки (blocks)."))?;
+
+    let blocks = decode_java_nbt_blocks(&blocks_tag, volume as usize, &palette)?;
+
+    let mut counts_by_index = vec![0u32; palette.len()];
+    for palette_index in &blocks {
+        if *palette_index < palette.len() as u32 {
+            counts_by_index[*palette_index as usize] += 1;
+        }
+    }
+    let mut block_counts = HashMap::new();
+    for (index, count) in counts_by_index.iter().enumerate() {
+        if *count > 0 && !Schematic::is_air(&palette[index]) {
+            block_counts.insert(palette[index].clone(), *count);
+        }
+    }
+
+    // Offset (not typically present in Java structure files)
+    let offset = [0, 0, 0];
+
+    // DataVersion
+    let data_version = root.get("DataVersion").and_then(Nbt::as_i32);
+
+    // Name
+    let name = root
+        .get("author")
+        .and_then(Nbt::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(ToOwned::to_owned);
+
+    Ok(Schematic {
+        width,
+        height,
+        length,
+        format_version: 0,
+        data_version,
+        offset,
+        name,
+        palette,
+        blocks,
+        block_counts,
+    })
+}
+
+fn read_java_nbt_palette(palette_tag: &Vec<Nbt>) -> Result<Vec<String>> {
+    if palette_tag.is_empty() || palette_tag.len() > MAX_PALETTE_ENTRIES {
+        bail!("Порожня палітра або палітра більша за ліміт {MAX_PALETTE_ENTRIES} записів (Java .nbt).");
+    }
+
+    let mut result = Vec::with_capacity(palette_tag.len());
+    for entry in palette_tag {
+        let entry_compound = entry
+            .as_compound()
+            .ok_or_else(|| anyhow::anyhow!("Елемент палітри має бути компаундом (Java .nbt)."))?;
+        let name = entry_compound
+            .get("Name")
+            .and_then(Nbt::as_str)
+            .ok_or_else(|| anyhow::anyhow!("Відсутнє ім'я блока в палітрі (Java .nbt)."))?;
+        let properties = entry_compound
+            .get("Properties")
+            .and_then(Nbt::as_compound);
+        let state_str = if let Some(props) = properties {
+            let mut state_parts = Vec::new();
+            for (key, value) in props {
+                let val_str = match value {
+                    Nbt::String(s) => format!("\"{s}\""),
+                    Nbt::Int(i) => i.to_string(),
+                    Nbt::Short(s) => s.to_string(),
+                    Nbt::Byte(b) => b.to_string(),
+                    _ => continue,
+                };
+                state_parts.push(format!("{key}:{val_str}"));
+            }
+            if state_parts.is_empty() {
+                name.to_string()
+            } else {
+                format!("{name}[{}]", state_parts.join(","))
+            }
+        } else {
+            name.to_string()
+        };
+        result.push(state_str);
+    }
+    Ok(result)
+}
+
+fn decode_java_nbt_blocks(
+    blocks_tag: &Vec<Nbt>,
+    expected_count: usize,
+    palette: &[String],
+) -> Result<Vec<u32>> {
+    let mut result = Vec::with_capacity(expected_count);
+    for (idx, block) in blocks_tag.iter().enumerate() {
+        if idx >= expected_count {
+            break;
+        }
+        let block_compound = block
+            .as_compound()
+            .ok_or_else(|| anyhow::anyhow!("Блок має бути компаундом на позиції {idx} (Java .nbt)."))?;
+        let state_idx = block_compound
+            .get("state")
+            .and_then(Nbt::as_i32)
+            .ok_or_else(|| anyhow::anyhow!("Відсутнє поле state у блоку на позиції {idx} (Java .nbt)."))?;
+        if state_idx < 0 || (state_idx as usize) >= palette.len() {
+            bail!(
+                "Індекс стану {state_idx} поза межами палітри на позиції {idx} (Java .nbt)."
+            );
+        }
+        result.push(state_idx as u32);
+    }
+
+    while result.len() < expected_count {
+        result.push(u32::MAX);
+    }
+
+    Ok(result)
 }
 
 fn get_u16(compound: &HashMap<String, Nbt>, name: &str) -> Result<u16> {
