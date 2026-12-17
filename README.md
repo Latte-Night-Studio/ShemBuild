@@ -1,6 +1,6 @@
 # ShemBuild
 
-ShemBuild is a Windows application for inspecting Minecraft schematics. **Stage 0 is complete. Stage 1, the Java `.schem` viewer MVP, was implemented on C# and is being migrated to Rust; final user confirmation is pending.** The parser and renderer remain experimental; see the [compatibility matrix](COMPATIBILITY.md) before relying on a format or Minecraft version.
+ShemBuild is a Windows application for inspecting Minecraft schematics. **Stages 0 and 1 are complete. Stage 1, the Java `.schem` viewer MVP, now ships as a Rust application after user-confirmed parity with the C# alpha.8 reference.** The parser and renderer remain experimental; see the [compatibility matrix](COMPATIBILITY.md) before relying on a format or Minecraft version.
 
 ## Build and run
 
@@ -17,7 +17,7 @@ Run `target\release\shembuild-app.exe`, optionally with a schematic path, a cach
 .\target\release\shembuild-app.exe .\schematic\THSCHUTT_PantheonTemple(1-1)_SCHEM1v1.20.4.schem --jar "C:\path\to\client.jar" --headless
 ```
 
-`--headless` prints read and build timings, face counts, missing and not-rendered states, and allocation figures without opening a window. The C# alpha.8 sources under `src\ShemBuild.App` remain in the repository as the reference implementation until the Rust build reaches parity; they are not part of the current release.
+`--headless` prints read and build timings, face counts, missing and not-rendered states, and allocation figures without opening a window. The C# alpha.8 sources under `src\ShemBuild.App` remain in the repository as a historical reference; parity was confirmed on 17 December 2026, and they are not part of the current release.
 
 ## Install and updates
 
