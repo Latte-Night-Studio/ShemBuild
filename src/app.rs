@@ -1741,7 +1741,7 @@ impl ApplicationHandler for ShemBuildApp {
                 let raw_input = egui_state.take_egui_input(window.as_ref());
                 let egui_ctx = self.egui_ctx.clone();
                 let mut viewport_px = [0.0; 4];
-                let full_output = egui_ctx.run_ui(raw_input, |ui| {
+                let mut full_output = egui_ctx.run_ui(raw_input, |ui| {
                     viewport_px = self.build_ui(ui);
                 });
 
@@ -1762,6 +1762,10 @@ impl ApplicationHandler for ShemBuildApp {
                     );
                     gpu.window.request_redraw();
                 }
+                // If the GPU context is unavailable or a surface acquisition
+                // failed, discard any remaining egui texture deltas instead of
+                // letting epaint panic when they are dropped.
+                full_output.textures_delta.clear();
                 self.egui_state = Some(egui_state);
             }
             WindowEvent::MouseInput { state, button, .. } => {

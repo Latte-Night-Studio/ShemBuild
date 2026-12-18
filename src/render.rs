@@ -424,38 +424,42 @@ impl GpuContext {
         textures_delta: &egui::TexturesDelta,
         screen_descriptor: &egui_wgpu::ScreenDescriptor,
     ) {
-        let surface_texture = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(texture) => texture,
-            wgpu::CurrentSurfaceTexture::Occluded | wgpu::CurrentSurfaceTexture::Timeout => {
-                return;
-            }
-            wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
-                drop(texture);
-                self.surface.configure(&self.device, &self.config);
-                return;
-            }
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&self.device, &self.config);
-                return;
-            }
-            wgpu::CurrentSurfaceTexture::Validation => {
-                return;
-            }
-            wgpu::CurrentSurfaceTexture::Lost => {
-                if let Ok(surface) = self.instance.create_surface(self.window.clone()) {
-                    self.surface = surface;
-                    self.surface.configure(&self.device, &self.config);
-                }
-                return;
-            }
-        };
-
+        // Texture deltas must be applied even when the surface is temporarily
+        // unavailable, otherwise egui's TexturesDelta panics when dropped.
         for (id, image_deltas) in &textures_delta.set {
             for image_delta in image_deltas {
                 self.egui_renderer
                     .update_texture(&self.device, &self.queue, *id, image_delta);
             }
         }
+
+        let surface_texture = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(texture) => Some(texture),
+            wgpu::CurrentSurfaceTexture::Occluded | wgpu::CurrentSurfaceTexture::Timeout => None,
+            wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
+                drop(texture);
+                self.surface.configure(&self.device, &self.config);
+                None
+            }
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                self.surface.configure(&self.device, &self.config);
+                None
+            }
+            wgpu::CurrentSurfaceTexture::Validation => None,
+            wgpu::CurrentSurfaceTexture::Lost => {
+                if let Ok(surface) = self.instance.create_surface(self.window.clone()) {
+                    self.surface = surface;
+                    self.surface.configure(&self.device, &self.config);
+                }
+                None
+            }
+        };
+        let Some(surface_texture) = surface_texture else {
+            for id in &textures_delta.free {
+                self.egui_renderer.free_texture(id);
+            }
+            return;
+        };
 
         let view = surface_texture
             .texture
