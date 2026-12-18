@@ -50,6 +50,7 @@ pub struct BuiltScene {
     pub faces: usize,
     pub missing_blocks: HashMap<String, u32>,
     pub not_rendered_blocks: HashMap<String, u32>,
+    pub unknown_properties: HashMap<String, u32>,
     pub texture_array: TextureArray,
     pub texture_source_bytes: usize,
     pub texture_rgba_bytes: usize,
@@ -222,6 +223,7 @@ impl SceneBuilder {
             faces: builder.face_count,
             missing_blocks: builder.missing_blocks,
             not_rendered_blocks: builder.not_rendered_blocks,
+            unknown_properties: HashMap::new(),
             texture_array,
             texture_source_bytes,
             texture_rgba_bytes,
@@ -814,7 +816,7 @@ impl TextureStore {
     }
 }
 
-fn fill_layer(
+pub(crate) fn fill_layer(
     destination: &mut [u8],
     size: u32,
     layer: u32,
@@ -836,7 +838,7 @@ fn fill_layer(
     }
 }
 
-fn missing_texture_pixels() -> Vec<u8> {
+pub(crate) fn missing_texture_pixels() -> Vec<u8> {
     let mut pixels = vec![0u8; 16 * 16 * 4];
     for y in 0..16 {
         for x in 0..16 {
@@ -1210,7 +1212,7 @@ fn rotate_direction(direction: &str, x_rotation: i32, y_rotation: i32) -> String
     }
 }
 
-fn face_corners(direction: &str, from: [f32; 3], to: [f32; 3]) -> Option<[[f32; 3]; 4]> {
+pub(crate) fn face_corners(direction: &str, from: [f32; 3], to: [f32; 3]) -> Option<[[f32; 3]; 4]> {
     let [x0, y0, z0] = from;
     let [x1, y1, z1] = to;
     let corners = match direction {
@@ -1225,7 +1227,7 @@ fn face_corners(direction: &str, from: [f32; 3], to: [f32; 3]) -> Option<[[f32; 
     Some(corners)
 }
 
-fn default_uv(direction: &str, from: [f32; 3], to: [f32; 3]) -> [f32; 4] {
+pub(crate) fn default_uv(direction: &str, from: [f32; 3], to: [f32; 3]) -> [f32; 4] {
     let [x0, y0, z0] = from;
     let [x1, y1, z1] = to;
     match direction {
@@ -1239,7 +1241,7 @@ fn default_uv(direction: &str, from: [f32; 3], to: [f32; 3]) -> [f32; 4] {
     }
 }
 
-fn write_face_uvs(uv: [f32; 4], rotation: i32) -> [[f32; 2]; 4] {
+pub(crate) fn write_face_uvs(uv: [f32; 4], rotation: i32) -> [[f32; 2]; 4] {
     let mut values = [
         [uv[0] / 16.0, uv[1] / 16.0],
         [uv[0] / 16.0, uv[3] / 16.0],
@@ -1256,7 +1258,7 @@ fn write_face_uvs(uv: [f32; 4], rotation: i32) -> [[f32; 2]; 4] {
     values
 }
 
-fn face_shade(normal: Vec3) -> f32 {
+pub(crate) fn face_shade(normal: Vec3) -> f32 {
     if normal.length_squared() < 0.5 {
         return 1.0;
     }

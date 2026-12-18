@@ -2,13 +2,13 @@
 
 mod alloc;
 mod app;
+mod bedrock_scene;
 mod nbt;
 mod render;
 mod resources;
 mod scene;
 mod schematic;
 mod schematic_bedrock;
-mod schematic_legacy;
 mod ui_text;
 mod updates;
 
@@ -42,7 +42,7 @@ fn main() -> Result<()> {
 
     if headless {
         let Some(file) = initial_file else {
-            bail!("--headless requires a path to a .schem file.");
+            bail!("--headless requires a path to a .schem or .mcstructure file.");
         };
         return run_headless(&file, initial_jar);
     }
@@ -57,17 +57,29 @@ fn run_headless(schematic_path: &Path, jar_override: Option<PathBuf>) -> Result<
         .with_context(|| format!("Cannot read {}", schematic_path.display()))?;
     let read_ms = read_started.elapsed().as_secs_f64() * 1000.0;
 
-    let jar = match jar_override {
-        Some(path) => path,
-        None => resources::default_jar_path().context(
-            "No Minecraft 1.20.4 client JAR was found in %LOCALAPPDATA%\\ShemBuild\\assets. \
-             Pass --jar <path>.",
-        )?,
-    };
-    let pack = resources::ResourcePack::open(&jar)?;
-
     let build_started = Instant::now();
-    let built = scene::SceneBuilder::build(&schematic, pack)?;
+    let built = match schematic.edition {
+        schematic::Edition::Java => {
+            let jar = match jar_override {
+                Some(path) => path,
+                None => resources::default_jar_path().context(
+                    "No Minecraft 1.20.4 client JAR was found in %LOCALAPPDATA%\\ShemBuild\\assets. \
+                     Pass --jar <path>.",
+                )?,
+            };
+            let pack = resources::ResourcePack::open(&jar)?;
+            scene::SceneBuilder::build(&schematic, pack)?
+        }
+        schematic::Edition::Bedrock => {
+            let Some(path) = jar_override else {
+                bail!(
+                    "Bedrock .mcstructure requires a Bedrock resource pack. Pass --jar <bedrock-resource-pack.zip>."
+                );
+            };
+            let pack = bedrock_scene::BedrockResourcePack::open(&path)?;
+            bedrock_scene::build(&schematic, pack)?
+        }
+    };
     let build_ms = build_started.elapsed().as_secs_f64() * 1000.0;
     let allocated_mb = (alloc::allocated_bytes() - allocated_before) as f64 / (1024.0 * 1024.0);
 
@@ -82,11 +94,29 @@ fn run_headless(schematic_path: &Path, jar_override: Option<PathBuf>) -> Result<
         schematic.width, schematic.height, schematic.length
     );
     println!(
-        "format=v{} data_version={}",
+        "edition={}",
+        match schematic.edition {
+            schematic::Edition::Java => "java",
+            schematic::Edition::Bedrock => "bedrock",
+        }
+    );
+    println!(
+        "format=v{} data_version={} palette_version={}",
         schematic.format_version,
         schematic
             .data_version
             .map(|value| value.to_string())
+            .unwrap_or_else(|| "none".to_owned()),
+        schematic
+            .palette_version
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "none".to_owned())
+    );
+    println!(
+        "world_origin={}",
+        schematic
+            .world_origin
+            .map(|value| format!("({},{},{})", value[0], value[1], value[2]))
             .unwrap_or_else(|| "none".to_owned())
     );
     println!("palette={}", schematic.palette.len());
@@ -123,6 +153,15 @@ fn run_headless(schematic_path: &Path, jar_override: Option<PathBuf>) -> Result<
             .map(|value| *value as u64)
             .sum::<u64>()
     );
+    println!("unknown_property_states={}", built.unknown_properties.len());
+    println!(
+        "unknown_property_blocks={}",
+        built
+            .unknown_properties
+            .values()
+            .map(|value| *value as u64)
+            .sum::<u64>()
+    );
     println!("allocated_mb={allocated_mb:.1}");
     println!("working_set_mb={working_set_mb:.1}");
     for (state, count) in top_states(&built.missing_blocks, 5) {
@@ -130,6 +169,9 @@ fn run_headless(schematic_path: &Path, jar_override: Option<PathBuf>) -> Result<
     }
     for (state, count) in top_states(&built.not_rendered_blocks, 5) {
         println!("not_rendered[{state}]={count}");
+    }
+    for (state, count) in top_states(&built.unknown_properties, 5) {
+        println!("unknown_properties[{state}]={count}");
     }
 
     Ok(())

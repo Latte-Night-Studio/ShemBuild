@@ -6,303 +6,371 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use flate2::read::ZlibDecoder;
 
-use crate::nbt::{LeReader, Nbt};
-use crate::schematic::Schematic;
+use crate::nbt::{self, Nbt};
+use crate::schematic::{Edition, Schematic};
 
-const MAX_COMPRESSED_BYTES: usize = 64 * 1024 * 1024;
+const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_EXPANDED_BYTES: usize = 128 * 1024 * 1024;
 const MAX_VOLUME: u64 = 20_000_000;
 const MAX_PALETTE_ENTRIES: usize = 65_536;
 
-pub fn read_bedrock(path: &Path) -> Result<Schematic> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase());
-    if ext.as_deref() != Some("mcstructure") {
-        bail!("Файл не є Bedrock .mcstructure. Виберіть файл із розширенням .mcstructure.");
-    }
-
-    let metadata = fs::metadata(path).with_context(|| {
-        format!("Не вдалося прочитати файл: {}", path.display())
-    })?;
+pub fn read(path: &Path) -> Result<Schematic> {
+    let metadata = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(_) => bail!("Не вдалося прочитати файл. Перевірте доступ до нього та спробуйте ще раз."),
+    };
     if metadata.len() == 0 {
-        bail!("Файл порожній. Виберіть інший файл Bedrock .mcstructure.");
+        bail!("Файл порожній. Виберіть інший .mcstructure.");
     }
-    if metadata.len() > MAX_COMPRESSED_BYTES as u64 {
+    if metadata.len() > MAX_FILE_BYTES as u64 {
         bail!(
-            "Стиснений файл перевищує прототипний ліміт 64 МБ. Для перевірки виберіть меншу схему."
+            "Файл .mcstructure перевищує прототипний ліміт 64 МБ. Для перевірки виберіть меншу структуру."
         );
     }
-
-    let compressed = fs::read(path).with_context(|| {
-        format!("Не вдалося прочитати файл: {}", path.display())
-    })?;
-
-    // Check for zlib compression (Bedrock 1.26.60+)
-    let expanded = if compressed.len() >= 2 && compressed[0] == 0x78 && (compressed[1] == 0x9C || compressed[1] == 0xDA || compressed[1] == 0x01) {
-        // zlib compressed
-        let mut decoder = ZlibDecoder::new(&compressed[..]);
-        let mut expanded = Vec::new();
-        let mut chunk = [0u8; 64 * 1024];
-        loop {
-            let count = decoder.read(&mut chunk).with_context(|| {
-                "Файл не є коректним zlib-файлом Bedrock .mcstructure."
-            })?;
-            if count == 0 {
-                break;
-            }
-            if expanded.len() + count > MAX_EXPANDED_BYTES {
-                bail!(
-                    "Розпакований файл перевищує прототипний ліміт 128 МБ. Для перевірки виберіть меншу схему."
-                );
-            }
-            expanded.extend_from_slice(&chunk[..count]);
+    let raw = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            bail!("Не вдалося прочитати файл. Перевірте доступ до нього та спробуйте ще раз.")
         }
-        expanded
+    };
+    if raw.is_empty() {
+        bail!("Файл порожній. Виберіть інший .mcstructure.");
+    }
+
+    let uncompressed;
+    let bytes: &[u8] = if looks_like_zlib(&raw) {
+        uncompressed = zlib_decompress(&raw, MAX_EXPANDED_BYTES, "Файл .mcstructure")?;
+        &uncompressed
+    } else if raw[0] == 10 {
+        &raw
     } else {
-        // uncompressed
-        if compressed.len() > MAX_EXPANDED_BYTES {
-            bail!(
-                "Нестиснений файл перевищує прототипний ліміт 128 МБ. Для перевірки виберіть меншу схему."
-            );
-        }
-        compressed
+        bail!(
+            "Файл не є NBT-структурою Bedrock .mcstructure або zlib-стисненим NBT. Перевірте формат файлу."
+        );
     };
 
-    let (root_name, root_value) = LeReader::read_root(&expanded)
-        .with_context(|| "Не вдалося розпарсити NBT Bedrock .mcstructure.")?;
+    let (_, root_value) = nbt::read_root_le(bytes).with_context(|| {
+        "Файл не є коректною NBT-структурою Bedrock .mcstructure. Перевірте файл або виберіть інший."
+    })?;
     let root = root_value
         .as_compound()
-        .ok_or_else(|| anyhow::anyhow!("Файл не починається з кореневого NBT-компаунду (Bedrock)."))?;
+        .ok_or_else(|| anyhow::anyhow!("Кореневий NBT-тег .mcstructure не є компаундом."))?;
 
-    // format_version: 1 or 2
     let format_version = root
         .get("format_version")
         .and_then(Nbt::as_i32)
-        .unwrap_or(1);
-
-    // size: [x, y, z] - can be either a compound with "list" field or a direct list
-    let size_list = root
-        .get("size")
-        .and_then(|v| {
-            v.as_compound()
-                .and_then(|c| c.get("list"))
-                .and_then(Nbt::as_list)
-        })
-        .or_else(|| root.get("size").and_then(Nbt::as_list))
-        .ok_or_else(|| anyhow::anyhow!("У файлі відсутній розмір схеми (size)."))?;
-
-    let (width, height, length) = if size_list.len() >= 3 {
-        let x = size_list[0].as_i32().ok_or_else(|| anyhow::anyhow!("Некоректний розмір X."))? as usize;
-        let y = size_list[1].as_i32().ok_or_else(|| anyhow::anyhow!("Некоректний розмір Y."))? as usize;
-        let z = size_list[2].as_i32().ok_or_else(|| anyhow::anyhow!("Некоректний розмір Z."))? as usize;
-        (x, y, z)
-    } else {
-        bail!("Поле size має бути списком з трьох цілих чисел.")
-    };
-
-    if width == 0 || height == 0 || length == 0 {
-        bail!("Розміри схеми мають бути більшими за нуль.");
-    }
-    let volume = (width as u64)
-        .saturating_mul(height as u64)
-        .saturating_mul(length as u64);
-    if volume > MAX_VOLUME {
+        .ok_or_else(|| anyhow::anyhow!("У файлі .mcstructure відсутня версія format_version."))?;
+    if !(1..=2).contains(&format_version) {
         bail!(
-            "Схема містить {volume} позицій; прототипний ліміт — {MAX_VOLUME}. Для перевірки виберіть меншу схему."
+            "Формат .mcstructure версії {format_version} не підтримується цим прототипом (очікуються версії 1–2)."
         );
     }
 
-    // structure block
-    let structure = root
-        .get("structure")
-        .and_then(Nbt::as_compound)
-        .ok_or_else(|| anyhow::anyhow!("У файлі відсутній тег structure."))?;
+    let structure = read_structure_compound(root)?;
+    let size = read_int3(root.get("size"), "size")?;
+    if size[0] <= 0 || size[1] <= 0 || size[2] <= 0 {
+        bail!("Розміри структури .mcstructure мають бути більшими за нуль.");
+    }
+    let width = size[0] as usize;
+    let height = size[1] as usize;
+    let length = size[2] as usize;
+    let volume_u64 = (width as u64)
+        .saturating_mul(height as u64)
+        .saturating_mul(length as u64);
+    if volume_u64 > MAX_VOLUME {
+        bail!(
+            "Структура містить {volume_u64} позицій; прототипний ліміт — {MAX_VOLUME}. Для перевірки виберіть меншу структуру."
+        );
+    }
+    let volume = volume_u64 as usize;
 
-    // palette
-    let palette_tag = structure
-        .get("palette")
-        .and_then(Nbt::as_compound)
-        .and_then(|p| p.get("default"))
-        .and_then(Nbt::as_compound)
-        .and_then(|d| d.get("block_palette"))
-        .and_then(Nbt::as_list)
-        .ok_or_else(|| anyhow::anyhow!("У схемі не знайдено палітру блоків (palette.default.block_palette)."))?;
+    let mut palette_version = None;
+    let mut palette = read_palette(&structure, &mut palette_version)?;
+    let air_index = match palette
+        .iter()
+        .position(|state| state.split('[').next() == Some("minecraft:air"))
+    {
+        Some(index) => index,
+        None => {
+            palette.push("minecraft:air".to_owned());
+            palette.len() - 1
+        }
+    };
 
-    // block_indices - primary layer (and optional secondary layer)
-    let block_indices = structure
+    let layers = structure
         .get("block_indices")
         .and_then(Nbt::as_list)
-        .ok_or_else(|| anyhow::anyhow!("У схемі не знайдено block_indices."))?;
+        .ok_or_else(|| anyhow::anyhow!("У структурі .mcstructure відсутній список block_indices."))?;
+    if layers.is_empty() {
+        bail!("Список block_indices порожній. Файл пошкоджено або не містить блоків.");
+    }
+    let first_layer = read_index_layer(&layers[0], volume, 0)?;
+    for (layer_index, layer) in layers.iter().enumerate().skip(1) {
+        let values = read_index_layer(layer, volume, layer_index)?;
+        if values.iter().any(|value| *value >= 0) {
+            bail!(
+                "Структура має заповнений додатковий шар block_indices ({layer_index}). Перегляд багатошарових структур у прототипі не підтримується."
+            );
+        }
+    }
 
-    let palette = read_bedrock_palette(&palette_tag)?;
-    let blocks = decode_bedrock_blocks(&block_indices, volume as usize, &palette, format_version)?;
+    let mut blocks = vec![0u32; volume];
+    for x in 0..width {
+        for y in 0..height {
+            for z in 0..length {
+                let source_index = (x * height + y) * length + z;
+                let raw_index = first_layer[source_index];
+                let palette_index = if raw_index < 0 {
+                    air_index
+                } else if (raw_index as usize) < palette.len() {
+                    raw_index as usize
+                } else {
+                    bail!(
+                        "block_indices посилається на неіснуючий запис палітри {raw_index}. Файл пошкоджено."
+                    );
+                };
+                let destination_index = y * width * length + z * width + x;
+                blocks[destination_index] = palette_index as u32;
+            }
+        }
+    }
 
     let mut counts_by_index = vec![0u32; palette.len()];
     for palette_index in &blocks {
-        if *palette_index < palette.len() as u32 {
-            counts_by_index[*palette_index as usize] += 1;
-        }
+        counts_by_index[*palette_index as usize] += 1;
     }
     let mut block_counts = HashMap::new();
     for (index, count) in counts_by_index.iter().enumerate() {
         if *count > 0 && !Schematic::is_air(&palette[index]) {
-            block_counts.insert(palette[index].clone(), *count);
+            *block_counts.entry(palette[index].clone()).or_insert(0) += *count;
         }
     }
 
-    // structure_world_origin
-    let offset = read_bedrock_offset(root)?;
-
-    // DataVersion if present
-    let data_version = root.get("DataVersion").and_then(Nbt::as_i32);
-
-    // name from structure block if available
-    let name = root
-        .get("author")
-        .and_then(Nbt::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .map(ToOwned::to_owned);
+    let world_origin = match root.get("structure_world_origin") {
+        Some(value) => Some(read_int3(Some(value), "structure_world_origin")?),
+        None => None,
+    };
 
     Ok(Schematic {
+        edition: Edition::Bedrock,
         width,
         height,
         length,
         format_version,
-        data_version,
-        offset,
-        name,
+        data_version: None,
+        palette_version,
+        offset: [0, 0, 0],
+        world_origin,
+        name: None,
         palette,
         blocks,
         block_counts,
     })
 }
 
-fn read_bedrock_palette(palette_tag: &Vec<Nbt>) -> Result<Vec<String>> {
-    if palette_tag.is_empty() || palette_tag.len() > MAX_PALETTE_ENTRIES {
-        bail!("Порожня палітра або палітра більша за ліміт {MAX_PALETTE_ENTRIES} записів (Bedrock).");
+fn looks_like_zlib(bytes: &[u8]) -> bool {
+    if bytes.len() < 2 {
+        return false;
     }
-
-    let mut result = Vec::with_capacity(palette_tag.len());
-    for entry in palette_tag {
-        let entry_compound = entry
-            .as_compound()
-            .ok_or_else(|| anyhow::anyhow!("Елемент палітри має бути компаундом (Bedrock)."))?;
-        let name = entry_compound
-            .get("name")
-            .and_then(Nbt::as_str)
-            .ok_or_else(|| anyhow::anyhow!("Відсутнє ім'я блока в палітрі (Bedrock)."))?;
-        let states = entry_compound
-            .get("states")
-            .and_then(Nbt::as_compound);
-        let state_str = if let Some(states) = states {
-            let mut state_parts = Vec::new();
-            for (key, value) in states {
-                let val_str = match value {
-                    Nbt::String(s) => format!("\"{s}\""),
-                    Nbt::Int(i) => i.to_string(),
-                    Nbt::Short(s) => s.to_string(),
-                    Nbt::Byte(b) => b.to_string(),
-                    _ => continue,
-                };
-                state_parts.push(format!("{key}:{val_str}"));
-            }
-            if state_parts.is_empty() {
-                name.to_string()
-            } else {
-                format!("{name}[{}]", state_parts.join(","))
-            }
-        } else {
-            name.to_string()
-        };
-        result.push(state_str);
+    if (bytes[0] & 0x0F) != 8 {
+        return false;
     }
-    Ok(result)
+    let header = ((bytes[0] as u16) << 8) | bytes[1] as u16;
+    header % 31 == 0 && bytes[0] != 0x0A
 }
 
-fn read_bedrock_offset(root: &HashMap<String, Nbt>) -> Result<[i32; 3]> {
-    let Some(value) = root.get("structure_world_origin") else {
-        return Ok([0, 0, 0]);
+fn read_structure_compound(
+    root: &HashMap<String, Nbt>,
+) -> Result<HashMap<String, Nbt>> {
+    let Some(value) = root.get("structure") else {
+        bail!("У файлі .mcstructure відсутній тег structure.");
     };
-    let Some(list) = value.as_list() else {
-        bail!("Поле structure_world_origin має бути списком (Bedrock).");
-    };
-    if list.len() != 3 {
-        bail!("Поле structure_world_origin має містити рівно три цілих числа (Bedrock).");
+    match value {
+        Nbt::Compound(compound) => Ok(compound.clone()),
+        Nbt::ByteArray(bytes) => {
+            let expanded = zlib_decompress(bytes, MAX_EXPANDED_BYTES, "Стиснений тег structure")?;
+            let parsed = match nbt::read_root_le(&expanded) {
+                Ok((_, value)) => value,
+                Err(_) => nbt::read_payload_le(&expanded, 10).map_err(|_| {
+                    anyhow::anyhow!("Стиснений тег structure не є коректним little-endian NBT.")
+                })?,
+            };
+            parsed
+                .as_compound()
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("Стиснений тег structure не є компаундом."))
+        }
+        _ => bail!("Тег structure має непідтримуваний тип NBT."),
     }
-    let x = list[0].as_i32().ok_or_else(|| anyhow::anyhow!("Некоректне X в structure_world_origin."))?;
-    let y = list[1].as_i32().ok_or_else(|| anyhow::anyhow!("Некоректне Y в structure_world_origin."))?;
-    let z = list[2].as_i32().ok_or_else(|| anyhow::anyhow!("Некоректне Z в structure_world_origin."))?;
-    Ok([x, y, z])
 }
 
-fn decode_bedrock_blocks(
-    block_indices: &Vec<Nbt>,
-    expected_count: usize,
-    palette: &[String],
-    format_version: i32,
-) -> Result<Vec<u32>> {
-    if block_indices.is_empty() {
-        bail!("block_indices порожній (Bedrock).");
-    }
-
-    let primary_layer = &block_indices[0];
-    let primary_indices = match primary_layer {
-        Nbt::List(list) => list, // format_version 1: list of Int
-        Nbt::IntArray(arr) => return decode_int_array(arr, expected_count, palette.len()), // format_version 2
-        _ => bail!("Основний шар block_indices має неправильний тип (Bedrock)."),
-    };
-
-    let mut result = Vec::with_capacity(expected_count);
-    for (idx, value) in primary_indices.iter().enumerate() {
-        if idx >= expected_count {
+fn zlib_decompress(bytes: &[u8], limit: usize, what: &str) -> Result<Vec<u8>> {
+    let mut decoder = ZlibDecoder::new(bytes);
+    let mut output = Vec::new();
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        let count = decoder
+            .read(&mut chunk)
+            .with_context(|| format!("{what} не є коректним zlib-потоком."))?;
+        if count == 0 {
             break;
         }
-        let index = value.as_i32().ok_or_else(|| {
-            anyhow::anyhow!("Індекс блока не є цілим числом на позиції {idx} (Bedrock).")
-        })?;
-        if index < -1 || (index as usize) >= palette.len() {
+        if output.len() + count > limit {
             bail!(
-                "Індекс блока {index} поза межами палітри на позиції {idx} (Bedrock)."
+                "{what} перевищує прототипний ліміт розпакованого розміру {} МБ.",
+                limit / (1024 * 1024)
             );
         }
-        // -1 means void/air, map to air palette index if exists, else skip
-        if index == -1 {
-            result.push(u32::MAX); // mark as air/void
-        } else {
-            result.push(index as u32);
+        output.extend_from_slice(&chunk[..count]);
+    }
+    if output.is_empty() {
+        bail!("{what} після розпакування порожній.");
+    }
+    Ok(output)
+}
+
+fn read_int3(value: Option<&Nbt>, field: &str) -> Result<[i32; 3]> {
+    let result = match value {
+        Some(Nbt::List(items)) => {
+            if items.len() != 3 {
+                bail!("Поле {field} має містити рівно три цілих числа.");
+            }
+            let mut result = [0i32; 3];
+            for (index, item) in items.iter().enumerate() {
+                result[index] = item
+                    .as_i32()
+                    .ok_or_else(|| anyhow::anyhow!("Поле {field} має містити цілі числа."))?;
+            }
+            result
         }
-    }
-
-    // Pad with air if needed
-    while result.len() < expected_count {
-        result.push(u32::MAX);
-    }
-
+        Some(Nbt::IntArray(items)) => {
+            if items.len() != 3 {
+                bail!("Поле {field} має містити рівно три цілих числа.");
+            }
+            [items[0], items[1], items[2]]
+        }
+        _ => bail!("У файлі .mcstructure відсутнє або некоректне поле {field}."),
+    };
     Ok(result)
 }
 
-fn decode_int_array(arr: &[i32], expected_count: usize, palette_len: usize) -> Result<Vec<u32>> {
-    if arr.len() != expected_count {
+fn read_palette(
+    structure: &HashMap<String, Nbt>,
+    palette_version: &mut Option<i32>,
+) -> Result<Vec<String>> {
+    let palette_tag = structure
+        .get("palette")
+        .and_then(Nbt::as_compound)
+        .and_then(|palette| palette.get("default"))
+        .and_then(Nbt::as_compound)
+        .ok_or_else(|| anyhow::anyhow!("У структурі .mcstructure відсутня палітра блоків default."))?;
+    let entries = palette_tag
+        .get("block_palette")
+        .and_then(Nbt::as_list)
+        .ok_or_else(|| anyhow::anyhow!("У палітрі .mcstructure відсутній список block_palette."))?;
+    if entries.is_empty() || entries.len() > MAX_PALETTE_ENTRIES {
         bail!(
-            "Кількість блоків у масиві ({}) не збігається з очікуваною ({}) (Bedrock v2).",
-            arr.len(),
-            expected_count
+            "Порожня палітра або палітра більша за ліміт {MAX_PALETTE_ENTRIES} записів."
         );
     }
-    let mut result = Vec::with_capacity(expected_count);
-    for (idx, &index) in arr.iter().enumerate() {
-        if index < -1 || (index as usize) >= palette_len {
-            bail!(
-                "Індекс блока {index} поза межами палітри на позиції {idx} (Bedrock v2)."
-            );
-        }
-        if index == -1 {
-            result.push(u32::MAX);
+
+    let mut result = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let compound = entry
+            .as_compound()
+            .ok_or_else(|| anyhow::anyhow!("Запис block_palette не є NBT-компаундом."))?;
+        let raw_name = compound
+            .get("name")
+            .and_then(Nbt::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("Запис block_palette не містить назви блока."))?;
+        let name = if raw_name.contains(':') {
+            raw_name.to_owned()
         } else {
-            result.push(index as u32);
+            format!("minecraft:{raw_name}")
+        };
+
+        if palette_version.is_none() {
+            *palette_version = compound.get("version").and_then(Nbt::as_i32);
         }
+
+        let mut properties: Vec<(String, String)> = Vec::new();
+        if let Some(states) = compound.get("states").and_then(Nbt::as_compound) {
+            for (key, value) in states {
+                properties.push((
+                    key.clone(),
+                    format_state_value(value).with_context(|| {
+                        format!("Некоректна властивість {key} блока {name}.")
+                    })?,
+                ));
+            }
+        }
+        properties.sort_by(|left, right| left.0.cmp(&right.0));
+        let state = if properties.is_empty() {
+            name
+        } else {
+            let body = properties
+                .iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("{name}[{body}]")
+        };
+        result.push(state);
     }
     Ok(result)
+}
+
+fn format_state_value(value: &Nbt) -> Result<String> {
+    Ok(match value {
+        Nbt::Byte(value) => value.to_string(),
+        Nbt::Short(value) => value.to_string(),
+        Nbt::Int(value) => value.to_string(),
+        Nbt::Long(value) => value.to_string(),
+        Nbt::Float(value) => format!("{value}"),
+        Nbt::Double(value) => format!("{value}"),
+        Nbt::String(value) => value.clone(),
+        _ => bail!("очікувалося числове або рядкове значення NBT"),
+    })
+}
+
+fn read_index_layer(layer: &Nbt, expected_len: usize, layer_index: usize) -> Result<Vec<i32>> {
+    let values: Vec<i32> = match layer {
+        Nbt::List(items) => {
+            if items.len() != expected_len {
+                bail!(
+                    "Шар block_indices[{layer_index}] має {} значень, а очікувалося {expected_len} за розмірами структури.",
+                    items.len()
+                );
+            }
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                values.push(item.as_i32().ok_or_else(|| {
+                    anyhow::anyhow!("Шар block_indices[{layer_index}] містить неціле значення.")
+                })?);
+            }
+            values
+        }
+        Nbt::IntArray(items) => {
+            if items.len() != expected_len {
+                bail!(
+                    "Шар block_indices[{layer_index}] має {} значень, а очікувалося {expected_len} за розмірами структури.",
+                    items.len()
+                );
+            }
+            items.clone()
+        }
+        Nbt::ByteArray(bytes) => {
+            if bytes.len() != expected_len {
+                bail!(
+                    "Шар block_indices[{layer_index}] має {} значень, а очікувалося {expected_len} за розмірами структури.",
+                    bytes.len()
+                );
+            }
+            bytes.iter().map(|value| *value as i8 as i32).collect()
+        }
+        _ => bail!("Шар block_indices[{layer_index}] має непідтримуваний тип NBT."),
+    };
+    Ok(values)
 }

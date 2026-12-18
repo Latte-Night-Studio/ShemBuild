@@ -1,6 +1,6 @@
-﻿[package]
+[package]
 name = "shembuild"
-version = "0.1.0-alpha.10"
+version = "0.1.0-alpha.9"
 edition = "2024"
 publish = false
 
@@ -16,7 +16,7 @@ egui-wgpu = { version = "0.38.0", default-features = false, features = ["winit"]
 egui-winit = { version = "0.38.0", default-features = false, features = ["clipboard", "links"] }
 flate2 = "1.1"
 glam = "0.34"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "tga"] }
 log = "0.4"
 memory-stats = "1.2"
 pollster = "0.4"
@@ -34,4 +34,3 @@ zip = { version = "9.9", default-features = false, features = ["deflate"] }
 [profile.release]
 lto = "thin"
 codegen-units = 1
-

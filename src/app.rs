@@ -12,10 +12,11 @@ use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{Theme, Window, WindowId};
 
 use crate::alloc;
+use crate::bedrock_scene::{self, BedrockResourcePack};
 use crate::render::GpuContext;
 use crate::resources::{self, MinecraftReleaseCatalog, ResourcePack};
 use crate::scene::{BuiltScene, FACE_WARNING_THRESHOLD, SceneBuilder};
-use crate::schematic::{self, Schematic};
+use crate::schematic::{self, Edition, Schematic};
 use crate::ui_text;
 use crate::updates::{self, SemanticVersion, UpdateCheckResult, UpdateInfo};
 
@@ -148,16 +149,19 @@ impl ShemBuildApp {
         )
         .to_owned();
 
-        if let Some(jar) = initial_jar
-            && let Ok(pack) = ResourcePack::open(&jar)
-        {
-            resource_pack_label = format!(
-                "{}: {}",
-                ui_text::get("Ресурси", "Resources"),
-                pack.display_name
-            );
-            manual_pack_name = Some(pack.display_name);
-            manual_pack_path = Some(jar);
+        if let Some(jar) = initial_jar {
+            let opened_name = ResourcePack::open(&jar)
+                .map(|pack| pack.display_name)
+                .or_else(|_| BedrockResourcePack::open(&jar).map(|pack| pack.display_name));
+            if let Ok(display_name) = opened_name {
+                resource_pack_label = format!(
+                    "{}: {}",
+                    ui_text::get("Ресурси", "Resources"),
+                    display_name
+                );
+                manual_pack_name = Some(display_name);
+                manual_pack_path = Some(jar);
+            }
         }
 
         Self {
@@ -185,16 +189,16 @@ impl ShemBuildApp {
             update_banner: None,
             resource_pack_label,
             structure_info: ui_text::get(
-                "Відкрийте файл .schem, щоб побачити його дані.",
-                "Open a .schem file to see its details.",
+                "Відкрийте файл .schem або .mcstructure, щоб побачити його дані.",
+                "Open a .schem or .mcstructure file to see its details.",
             )
             .to_owned(),
             material_count_label: ui_text::get("Матеріалів: 0", "Materials: 0").to_owned(),
             materials: Vec::new(),
             render_notes: String::new(),
             status_text: ui_text::get(
-                "Відкрийте Sponge .schem. Якщо архів ресурсів не вибрано, застосунок завантажить офіційний клієнтський JAR Mojang і збереже його в локальний кеш.",
-                "Open a Sponge .schem file. If no resource archive is selected, the app downloads the official Mojang client JAR and caches it locally.",
+                "Відкрийте Sponge .schem або Bedrock .mcstructure. Для Java без вибраного архіву застосунок завантажить офіційний клієнтський JAR Mojang; для Bedrock виберіть ZIP-ресурсний пакет вручну.",
+                "Open a Sponge .schem or Bedrock .mcstructure file. For Java, if no archive is selected, the app downloads the official Mojang client JAR; for Bedrock, choose a resource pack ZIP manually.",
             )
             .to_owned(),
             version_dialog: None,
@@ -237,13 +241,18 @@ impl ShemBuildApp {
             }));
             let outcome = match ResourcePack::open(&path) {
                 Ok(pack) => Ok((path, pack.display_name)),
-                Err(error) => Err(if ui_text::is_english() {
-                    format!(
-                        "Could not read the selected resource archive. Choose a full client JAR or a ZIP with the complete Minecraft assets. ({error})"
-                    )
-                } else {
-                    format!("Не вдалося використати ресурсний пакет: {error}")
-                }),
+                Err(java_error) => match BedrockResourcePack::open(&path) {
+                    Ok(pack) => Ok((path, pack.display_name)),
+                    Err(bedrock_error) => Err(if ui_text::is_english() {
+                        format!(
+                            "Could not read the selected resource archive as a Java client JAR or a Bedrock resource pack ZIP. Java error: {java_error}. Bedrock error: {bedrock_error}"
+                        )
+                    } else {
+                        format!(
+                            "Не вдалося використати ресурсний пакет як Java JAR або Bedrock ZIP. Помилка Java: {java_error}. Помилка Bedrock: {bedrock_error}"
+                        )
+                    }),
+                },
             };
             let _ = tx.send(WorkerEvent::ResourcePackSelected(outcome));
         });
@@ -297,16 +306,56 @@ impl ShemBuildApp {
     ) {
         self.busy = true;
         let manual_path = self.manual_pack_path.clone();
-        let auto_cached = self
-            .auto_pack_version
-            .as_deref()
-            .filter(|v| *v == version_id)
-            .and_then(|_| self.auto_pack_path.clone());
+        let is_bedrock = schematic.edition == Edition::Bedrock;
+        let auto_cached = if is_bedrock {
+            None
+        } else {
+            self.auto_pack_version
+                .as_deref()
+                .filter(|v| *v == version_id)
+                .and_then(|_| self.auto_pack_path.clone())
+        };
         let tx = self.tx.clone();
 
         std::thread::spawn(move || {
             let outcome = (|| -> Result<LoadedSceneResult, String> {
                 let build_alloc_before = alloc::allocated_bytes();
+
+                if is_bedrock {
+                    let Some(path) = manual_path else {
+                        return Err(if ui_text::is_english() {
+                            "No Bedrock resource pack is selected. Choose a Bedrock resource pack ZIP (with blocks.json and textures/terrain_texture.json) using the resource archive button, then open the .mcstructure again.".to_owned()
+                        } else {
+                            "Ресурсний пакет Bedrock не вибрано. Виберіть ZIP-архів ресурсного пакета Bedrock (із blocks.json і textures/terrain_texture.json) кнопкою вибору архіву ресурсів, а потім знову відкрийте .mcstructure.".to_owned()
+                        });
+                    };
+                    let pack = BedrockResourcePack::open(&path)
+                        .map_err(|e| format_resource_error(&e.to_string()))?;
+                    let pack_name = pack.display_name.clone();
+                    let _ = tx.send(WorkerEvent::Status(if ui_text::is_english() {
+                        format!("Building textured Bedrock scene from {pack_name}…")
+                    } else {
+                        format!("Будую текстуровану Bedrock-сцену з {pack_name}…")
+                    }));
+                    let built = bedrock_scene::build(&schematic, pack)
+                        .map_err(|e| format_scene_error(&e.to_string()))?;
+                    let build_alloc_bytes = alloc::allocated_bytes() - build_alloc_before;
+                    let allocated_mb = (read_alloc_bytes + build_alloc_bytes) as f64
+                        / (1024.0 * 1024.0);
+                    return Ok(LoadedSceneResult {
+                        file_name,
+                        schematic,
+                        read_ms,
+                        built,
+                        version_id,
+                        used_manual_pack: true,
+                        auto_pack_path: None,
+                        was_cached: None,
+                        selection_note,
+                        allocated_mb,
+                    });
+                }
+
                 let mut used_manual_pack = false;
                 let mut auto_pack_path = None;
                 let mut was_cached = None;
@@ -458,8 +507,8 @@ impl ShemBuildApp {
                                 .to_owned()
                             } else {
                                 ui_text::get(
-                                    "Ресурсний пакет вибрано. Тепер відкрийте .schem.",
-                                    "Resource archive selected. Now open a .schem file.",
+                                    "Ресурсний пакет вибрано. Тепер відкрийте .schem або .mcstructure.",
+                                    "Resource archive selected. Now open a .schem or .mcstructure file.",
                                 )
                                 .to_owned()
                             };
@@ -484,7 +533,9 @@ impl ShemBuildApp {
                                 .as_ref()
                                 .map(|c| c.release_ids.clone())
                                 .unwrap_or_default();
-                            let suggested = if schematic.data_version == Some(3700) {
+                            let suggested = if schematic.edition == Edition::Bedrock {
+                                KNOWN_SAMPLE_VERSION.to_owned()
+                            } else if schematic.data_version == Some(3700) {
                                 KNOWN_SAMPLE_VERSION.to_owned()
                             } else {
                                 catalog
@@ -690,6 +741,8 @@ impl ShemBuildApp {
         let pack_name = loaded.built.resource_pack_name.clone();
         let missing_blocks = loaded.built.missing_blocks.clone();
         let not_rendered_blocks = loaded.built.not_rendered_blocks.clone();
+        let unknown_properties = loaded.built.unknown_properties.clone();
+        let is_bedrock = loaded.schematic.edition == Edition::Bedrock;
 
         let aspect = (self.last_viewport_rect_px[2] / self.last_viewport_rect_px[3].max(1.0))
             .max(0.01);
@@ -721,9 +774,37 @@ impl ShemBuildApp {
             None => ui_text::get("DataVersion: не вказано", "DataVersion: not provided").to_owned(),
         };
         let [ox, oy, oz] = loaded.schematic.offset;
-        self.structure_info = if ui_text::is_english() {
+        self.structure_info = if is_bedrock {
+            let palette_line = match loaded.schematic.palette_version {
+                Some(v) => format!("{v}"),
+                None => ui_text::get("не вказано", "not provided").to_owned(),
+            };
+            let origin_line = match loaded.schematic.world_origin {
+                Some([x, y, z]) => format!("({x}, {y}, {z})"),
+                None => ui_text::get("не вказано", "not provided").to_owned(),
+            };
+            if ui_text::is_english() {
+                format!(
+                    "{name}\nEdition: Bedrock Edition\nSize: {} × {} × {}\nWorld origin: {origin_line}\nFormat: Bedrock v{} · Palette version: {palette_line}\nResource version label: Minecraft {}",
+                    loaded.schematic.width,
+                    loaded.schematic.height,
+                    loaded.schematic.length,
+                    loaded.schematic.format_version,
+                    loaded.version_id
+                )
+            } else {
+                format!(
+                    "{name}\nВидання: Bedrock Edition\nРозмір: {} × {} × {}\nПочаток у світі: {origin_line}\nФормат: Bedrock v{} · Версія палітри: {palette_line}\nМітка версії ресурсів: Minecraft {}",
+                    loaded.schematic.width,
+                    loaded.schematic.height,
+                    loaded.schematic.length,
+                    loaded.schematic.format_version,
+                    loaded.version_id
+                )
+            }
+        } else if ui_text::is_english() {
             format!(
-                "{name}\nSize: {} × {} × {}\nLocal origin: (0, 0, 0)\nPaste offset: ({ox}, {oy}, {oz})\nSponge v{} · {data_version_line}\nResource version: Minecraft {}",
+                "{name}\nEdition: Java Edition\nSize: {} × {} × {}\nLocal origin: (0, 0, 0)\nPaste offset: ({ox}, {oy}, {oz})\nSponge v{} · {data_version_line}\nResource version: Minecraft {}",
                 loaded.schematic.width,
                 loaded.schematic.height,
                 loaded.schematic.length,
@@ -732,7 +813,7 @@ impl ShemBuildApp {
             )
         } else {
             format!(
-                "{name}\nРозмір: {} × {} × {}\nЛокальний початок: (0, 0, 0)\nЗсув вставлення: ({ox}, {oy}, {oz})\nSponge v{} · {data_version_line}\nВерсія для ресурсів: Minecraft {}",
+                "{name}\nВидання: Java Edition\nРозмір: {} × {} × {}\nЛокальний початок: (0, 0, 0)\nЗсув вставлення: ({ox}, {oy}, {oz})\nSponge v{} · {data_version_line}\nВерсія для ресурсів: Minecraft {}",
                 loaded.schematic.width,
                 loaded.schematic.height,
                 loaded.schematic.length,
@@ -773,11 +854,15 @@ impl ShemBuildApp {
 
         let missing_count: u64 = missing_blocks.values().map(|v| *v as u64).sum();
         let not_rendered_count: u64 = not_rendered_blocks.values().map(|v| *v as u64).sum();
+        let unknown_property_count: u64 = unknown_properties.values().map(|v| *v as u64).sum();
         let mut missing_keys: Vec<&str> = missing_blocks.keys().map(String::as_str).collect();
         missing_keys.sort_unstable();
         let mut not_rendered_keys: Vec<&str> =
             not_rendered_blocks.keys().map(String::as_str).collect();
         not_rendered_keys.sort_unstable();
+        let mut unknown_property_keys: Vec<&str> =
+            unknown_properties.keys().map(String::as_str).collect();
+        unknown_property_keys.sort_unstable();
 
         let mut notes = Vec::new();
         if missing_count > 0 {
@@ -789,13 +874,32 @@ impl ShemBuildApp {
                 .join(", ");
             notes.push(if ui_text::is_english() {
                 format!(
-                    "Missing model or texture for {} blocks: {sample}.",
+                    "Missing model or texture for {} blocks (shown as checker placeholders): {sample}.",
                     ui_text::format_thousands(missing_count)
                 )
             } else {
                 format!(
-                    "Немає моделі або текстури для {} блоків: {sample}.",
+                    "Немає моделі або текстури для {} блоків (показано як шахові заглушки): {sample}.",
                     ui_text::format_thousands(missing_count)
+                )
+            });
+        }
+        if unknown_property_count > 0 {
+            let sample = unknown_property_keys
+                .iter()
+                .take(5)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(", ");
+            notes.push(if ui_text::is_english() {
+                format!(
+                    "Unknown block properties in {} blocks (kept in the file, not applied while rendering): {sample}.",
+                    ui_text::format_thousands(unknown_property_count)
+                )
+            } else {
+                format!(
+                    "Невідомі властивості блоків у {} блоків (збережені у файлі, не застосовані під час відображення): {sample}.",
+                    ui_text::format_thousands(unknown_property_count)
                 )
             });
         }
@@ -830,7 +934,19 @@ impl ShemBuildApp {
             String::new()
         };
 
-        let resource_summary = if loaded.used_manual_pack {
+        let resource_summary = if is_bedrock {
+            if ui_text::is_english() {
+                format!(
+                    "Bedrock resource pack: {pack_name}. The Minecraft {} label was chosen by the user; the pack was not version-checked. ",
+                    loaded.version_id
+                )
+            } else {
+                format!(
+                    "Ресурсний пакет Bedrock: {pack_name}. Мітку Minecraft {} вибрано користувачем; відповідність пакета версії не перевірена. ",
+                    loaded.version_id
+                )
+            }
+        } else if loaded.used_manual_pack {
             if ui_text::is_english() {
                 format!(
                     "Resources: {pack_name}. Minecraft {} was selected separately; this archive was not version-checked. ",
@@ -922,9 +1038,37 @@ impl ShemBuildApp {
             }
         };
 
+        let unknown_property_summary = if unknown_property_count == 0 {
+            String::new()
+        } else {
+            let sample = unknown_property_keys
+                .iter()
+                .take(3)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(", ");
+            if ui_text::is_english() {
+                format!(
+                    " · unknown properties in {} blocks ({sample})",
+                    ui_text::format_thousands(unknown_property_count)
+                )
+            } else {
+                format!(
+                    " · невідомі властивості у {} блоків ({sample})",
+                    ui_text::format_thousands(unknown_property_count)
+                )
+            }
+        };
+
+        let edition_label = if is_bedrock {
+            ui_text::get("Bedrock Edition", "Bedrock Edition")
+        } else {
+            ui_text::get("Java Edition", "Java Edition")
+        };
+
         let lead = if ui_text::is_english() {
             format!(
-                "{name} · {} × {} × {} · {} blocks · format v{} · read {:.0} ms + build {build_ms:.0} ms · {} faces · GPU upload {ui_ms:.0} ms · about {:.1} MB allocated. ",
+                "{name} · {edition_label} · {} × {} × {} · {} blocks · format v{} · read {:.0} ms + build {build_ms:.0} ms · {} faces · GPU upload {ui_ms:.0} ms · about {:.1} MB allocated. ",
                 loaded.schematic.width,
                 loaded.schematic.height,
                 loaded.schematic.length,
@@ -936,7 +1080,7 @@ impl ShemBuildApp {
             )
         } else {
             format!(
-                "{name} · {} × {} × {} · {} блоків · формат v{} · читання {:.0} мс + побудова {build_ms:.0} мс · {} граней · GPU-завантаження {ui_ms:.0} мс · виділено близько {:.1} МБ. ",
+                "{name} · {edition_label} · {} × {} × {} · {} блоків · формат v{} · читання {:.0} мс + побудова {build_ms:.0} мс · {} граней · GPU-завантаження {ui_ms:.0} мс · виділено близько {:.1} МБ. ",
                 loaded.schematic.width,
                 loaded.schematic.height,
                 loaded.schematic.length,
@@ -953,7 +1097,7 @@ impl ShemBuildApp {
             "The source file was not modified.",
         );
         self.status_text = format!(
-            "{lead}{performance_warning}{resource_summary}{missing_summary}{not_rendered_summary} {tail}"
+            "{lead}{performance_warning}{resource_summary}{missing_summary}{not_rendered_summary}{unknown_property_summary} {tail}"
         );
     }
 
@@ -1026,7 +1170,10 @@ impl ShemBuildApp {
                     if ui
                         .add_enabled(
                             !self.busy,
-                            egui::Button::new(ui_text::get("Відкрити .schem", "Open .schem")),
+                            egui::Button::new(ui_text::get(
+                                "Відкрити .schem / .mcstructure",
+                                "Open .schem / .mcstructure",
+                            )),
                         )
                         .clicked()
                     {
@@ -1175,31 +1322,63 @@ impl ShemBuildApp {
         let mut confirm = false;
         let mut cancel = false;
         let has_manual_pack = self.manual_pack_path.is_some();
+        let is_bedrock = dialog.schematic.edition == Edition::Bedrock;
 
-        egui::Window::new(ui_text::get(
-            "Підтвердіть версію Minecraft",
-            "Confirm Minecraft version",
-        ))
+        egui::Window::new(if is_bedrock {
+            ui_text::get(
+                "Підтвердіть видання й версію Minecraft",
+                "Confirm Minecraft edition and version",
+            )
+        } else {
+            ui_text::get(
+                "Підтвердіть версію Minecraft",
+                "Confirm Minecraft version",
+            )
+        })
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .default_width(440.0)
         .show(ctx, |ui| {
-            let dv_text = match dialog.schematic.data_version {
-                Some(v) => {
-                    if ui_text::is_english() {
-                        format!("DataVersion in file: {v}.")
-                    } else {
-                        format!("DataVersion у файлі: {v}.")
-                    }
+            let dv_text = if is_bedrock {
+                let palette = dialog
+                    .schematic
+                    .palette_version
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| ui_text::get("не вказано", "not provided").to_owned());
+                if ui_text::is_english() {
+                    format!(
+                        "Edition: Bedrock Edition. File format v{}. Palette version: {palette}.",
+                        dialog.schematic.format_version
+                    )
+                } else {
+                    format!(
+                        "Видання: Bedrock Edition. Формат файлу v{}. Версія палітри: {palette}.",
+                        dialog.schematic.format_version
+                    )
                 }
-                None => ui_text::get(
-                    "У файлі немає DataVersion.",
-                    "The file has no DataVersion.",
-                )
-                .to_owned(),
+            } else {
+                match dialog.schematic.data_version {
+                    Some(v) => {
+                        if ui_text::is_english() {
+                            format!("Edition: Java Edition. DataVersion in file: {v}.")
+                        } else {
+                            format!("Видання: Java Edition. DataVersion у файлі: {v}.")
+                        }
+                    }
+                    None => ui_text::get(
+                        "Видання: Java Edition. У файлі немає DataVersion.",
+                        "Edition: Java Edition. The file has no DataVersion.",
+                    )
+                    .to_owned(),
+                }
             };
-            let version_note = if dialog.schematic.data_version == Some(3700) {
+            let version_note = if is_bedrock {
+                ui_text::get(
+                    "Bedrock .mcstructure не містить Java DataVersion. Версія Minecraft тут — лише мітка для ресурсів; введіть її вручну. Для перегляду потрібен ZIP-ресурсний пакет Bedrock; автоматичне завантаження Bedrock-пакета не виконується.",
+                    "Bedrock .mcstructure has no Java DataVersion. The Minecraft version here is only a label for resources; enter it manually. A Bedrock resource pack ZIP is required; the app does not download Bedrock packs automatically.",
+                )
+            } else if dialog.schematic.data_version == Some(3700) {
                 ui_text::get(
                     "Це відома версія зі зразків проєкту. Перевірте й підтвердіть або виберіть іншу.",
                     "This is the known version associated with the project's sample files. Confirm it or choose another.",
@@ -1215,7 +1394,21 @@ impl ShemBuildApp {
             ui.add_space(4.0);
             ui.label(version_note);
 
-            let catalog_note = if has_manual_pack {
+            let catalog_note = if is_bedrock {
+                if has_manual_pack {
+                    ui_text::get(
+                        "Ресурсний пакет Bedrock вибрано вручну; версія потрібна лише для підпису.",
+                        "A Bedrock resource pack is selected manually; the version is only a label.",
+                    )
+                    .to_owned()
+                } else {
+                    ui_text::get(
+                        "Ресурсний пакет Bedrock ще не вибрано. Якщо продовжити, застосунок повідомить про це; виберіть ZIP-архів ресурсного пакета Bedrock кнопкою вибору архіву ресурсів і знову відкрийте .mcstructure.",
+                        "No Bedrock resource pack is selected yet. If you continue, the app will report this; choose a Bedrock resource pack ZIP using the resource archive button and reopen the .mcstructure.",
+                    )
+                    .to_owned()
+                }
+            } else if has_manual_pack {
                 ui_text::get(
                     "Ресурси вибрано вручну; версія потрібна лише для підпису й не впливає на завантаження.",
                     "Resources are selected manually; the version is only a label and does not affect downloading.",
@@ -1277,10 +1470,17 @@ impl ShemBuildApp {
                 ui.add_space(4.0);
                 ui.colored_label(
                     egui::Color32::from_rgb(220, 60, 50),
-                    ui_text::get(
-                        "Введіть або виберіть стабільний реліз із офіційного списку.",
-                        "Enter or choose a stable release from the official list.",
-                    ),
+                    if is_bedrock {
+                        ui_text::get(
+                            "Введіть коректну версію Minecraft, наприклад 1.20.4.",
+                            "Enter a valid Minecraft version, for example 1.20.4.",
+                        )
+                    } else {
+                        ui_text::get(
+                            "Введіть або виберіть стабільний реліз із офіційного списку.",
+                            "Enter or choose a stable release from the official list.",
+                        )
+                    },
                 );
             }
 
@@ -1319,7 +1519,17 @@ impl ShemBuildApp {
                 return;
             }
 
-            let selection_note = if dialog.schematic.data_version == Some(3700)
+            let selection_note = if is_bedrock {
+                if ui_text::is_english() {
+                    format!(
+                        "Bedrock .mcstructure has no DataVersion; the Minecraft {selected} label was chosen by the user."
+                    )
+                } else {
+                    format!(
+                        "Bedrock .mcstructure не має DataVersion; мітку Minecraft {selected} вибрав користувач."
+                    )
+                }
+            } else if dialog.schematic.data_version == Some(3700)
                 && selected == KNOWN_SAMPLE_VERSION
             {
                 if ui_text::is_english() {
@@ -1642,7 +1852,9 @@ fn read_schematic_on_worker(path: PathBuf, has_manual_pack: bool, tx: Sender<Wor
         Ok(schematic) => schematic,
         Err(error) => {
             let msg = if ui_text::is_english() {
-                "Could not open schematic. Only GZip Sponge Java Edition .schem v2/v3 is supported; the file may be damaged, unsupported, or exceed a prototype limit. Choose another file.".to_owned()
+                format!(
+                    "Could not open the schematic. Supported files: GZip Sponge Java Edition .schem v2/v3 and Bedrock Edition .mcstructure v1/v2; the file may be damaged, unsupported, or exceed a prototype limit. Choose another file. ({error})"
+                )
             } else {
                 format!("Не вдалося відкрити схему: {error}")
             };
@@ -1656,7 +1868,9 @@ fn read_schematic_on_worker(path: PathBuf, has_manual_pack: bool, tx: Sender<Wor
     let read_ms = read_start.elapsed().as_secs_f64() * 1000.0;
     let read_alloc_bytes = alloc::allocated_bytes() - read_alloc_before;
 
-    let catalog_result = if has_manual_pack {
+    let catalog_result = if schematic.edition == Edition::Bedrock {
+        Err(String::new())
+    } else if has_manual_pack {
         resources::get_cached_release_catalog().ok_or_else(String::new)
     } else {
         let _ = tx.send(WorkerEvent::Status(
@@ -1677,9 +1891,13 @@ fn read_schematic_on_worker(path: PathBuf, has_manual_pack: bool, tx: Sender<Wor
 
 fn format_resource_error(error: &str) -> String {
     if ui_text::is_english() {
-        "The selected resource archive is invalid or does not contain the complete Minecraft assets. Choose a full client JAR or a ZIP with the complete assets.".to_owned()
+        format!(
+            "The selected resource archive is invalid, incomplete, or does not match the schematic edition. Choose a full Minecraft Java client JAR for .schem, or a Bedrock resource pack ZIP with blocks.json and textures/terrain_texture.json for .mcstructure. ({error})"
+        )
     } else {
-        format!("Помилка ресурсного пакета: {error}")
+        format!(
+            "Помилка ресурсного пакета: архів пошкоджений, неповний або не відповідає виданню схеми. Для .schem виберіть повний Java client JAR, для .mcstructure — ZIP-ресурсний пакет Bedrock із blocks.json і textures/terrain_texture.json. ({error})"
+        )
     }
 }
 
