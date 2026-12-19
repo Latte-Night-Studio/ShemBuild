@@ -24,7 +24,6 @@ const COLORS: [&str; 16] = [
     "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "silver",
     "cyan", "purple", "blue", "brown", "green", "red", "black",
 ];
-const WOODS: [&str; 6] = ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak"];
 
 pub struct BedrockResourcePack {
     pub display_name: String,
@@ -348,6 +347,7 @@ enum TintKind {
     Grass,
     GrassSideMask,
     Leaves,
+    Water,
 }
 
 #[derive(Clone, Copy)]
@@ -469,6 +469,14 @@ fn apply_tint(rgba: &mut [u8], tint: TintKind) {
                     pixel[2] = (pixel[2] as f32 * green[2]).round().clamp(0.0, 255.0) as u8;
                 }
                 pixel[3] = 255;
+            }
+        }
+        TintKind::Water => {
+            for pixel in rgba.chunks_exact_mut(4) {
+                pixel[0] = (pixel[0] as f32 * 0.32).round().clamp(0.0, 255.0) as u8;
+                pixel[1] = (pixel[1] as f32 * 0.48).round().clamp(0.0, 255.0) as u8;
+                pixel[2] = (pixel[2] as f32 * 0.95).round().clamp(0.0, 255.0) as u8;
+                pixel[3] = (pixel[3] as f32 * 0.58).round().clamp(0.0, 255.0) as u8;
             }
         }
     }
@@ -630,94 +638,101 @@ pub fn build(schematic: &Schematic, mut pack: BedrockResourcePack) -> Result<Bui
     let length = schematic.length;
     let plane = width * length;
 
-    for y in 0..height {
-        for z in 0..length {
-            for x in 0..width {
-                let cell = y * plane + z * width + x;
-                let palette_index = schematic.blocks[cell] as usize;
-                let state = &schematic.palette[palette_index];
-                if Schematic::is_air(state) {
-                    continue;
-                }
-                let resolved = &palette_resolved[palette_index];
-                match resolved.display {
-                    Display::Missing => {
-                        *context.missing_blocks.entry(state.clone()).or_insert(0) += 1;
+    let layers = std::iter::once(schematic.blocks.as_slice())
+        .chain(schematic.extra_layers.iter().map(Vec::as_slice));
+    for layer in layers {
+        for y in 0..height {
+            for z in 0..length {
+                for x in 0..width {
+                    let cell = y * plane + z * width + x;
+                    let palette_index = layer[cell] as usize;
+                    let state = &schematic.palette[palette_index];
+                    if Schematic::is_air(state) {
+                        continue;
                     }
-                    Display::Supported => {}
-                }
-                if resolved.unknown_props {
-                    *context.unknown_properties.entry(state.clone()).or_insert(0) += 1;
-                }
-                if matches!(resolved.shape, Shape::Empty) {
-                    continue;
-                }
+                    let resolved = &palette_resolved[palette_index];
+                    match resolved.display {
+                        Display::Missing => {
+                            *context.missing_blocks.entry(state.clone()).or_insert(0) += 1;
+                        }
+                        Display::Supported => {}
+                    }
+                    if resolved.unknown_props {
+                        *context.unknown_properties.entry(state.clone()).or_insert(0) += 1;
+                    }
+                    if matches!(resolved.shape, Shape::Empty) {
+                        continue;
+                    }
 
-                let mut neighbor_occludes = [false; 6];
-                for (dir_index, (dx, dy, dz)) in [
-                    (0i32, -1i32, 0i32),
-                    (0, 1, 0),
-                    (0, 0, -1),
-                    (0, 0, 1),
-                    (1, 0, 0),
-                    (-1, 0, 0),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    neighbor_occludes[dir_index] = neighbor_occludes_at(
-                        schematic,
-                        &palette_resolved,
-                        x,
-                        y,
-                        z,
-                        dx,
-                        dy,
-                        dz,
-                    );
-                }
-                let mut neighbor_connect = [false; 4];
-                for (dir_index, (dx, dz)) in [(0i32, -1i32), (1, 0), (0, 1), (-1, 0)]
+                    let mut neighbor_occludes = [false; 6];
+                    for (dir_index, (dx, dy, dz)) in [
+                        (0i32, -1i32, 0i32),
+                        (0, 1, 0),
+                        (0, 0, -1),
+                        (0, 0, 1),
+                        (1, 0, 0),
+                        (-1, 0, 0),
+                    ]
                     .into_iter()
                     .enumerate()
-                {
-                    neighbor_connect[dir_index] = neighbor_connectable_at(
-                        schematic,
-                        &palette_resolved,
-                        x,
-                        y,
-                        z,
-                        dx,
-                        dz,
-                    );
-                }
+                    {
+                        neighbor_occludes[dir_index] = neighbor_occludes_at(
+                            schematic,
+                            layer,
+                            &palette_resolved,
+                            state,
+                            x,
+                            y,
+                            z,
+                            dx,
+                            dy,
+                            dz,
+                        );
+                    }
+                    let mut neighbor_connect = [false; 4];
+                    for (dir_index, (dx, dz)) in [(0i32, -1i32), (1, 0), (0, 1), (-1, 0)]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        neighbor_connect[dir_index] = neighbor_connectable_at(
+                            schematic,
+                            layer,
+                            &palette_resolved,
+                            x,
+                            y,
+                            z,
+                            dx,
+                            dz,
+                        );
+                    }
 
-                let boxes = boxes_for_shape(
-                    &resolved.shape,
-                    resolved.faces,
-                    neighbor_occludes,
-                    neighbor_connect,
-                );
-                let block_origin = Vec3::new(
-                    x as f32 - (width as f32 - 1.0) / 2.0,
-                    y as f32 - (height as f32 - 1.0) / 2.0,
-                    z as f32 - (length as f32 - 1.0) / 2.0,
-                );
-                for geo_box in &boxes {
-                    for (dir_index, direction) in DIRECTIONS.iter().enumerate() {
-                        if face_on_boundary(direction, geo_box.from, geo_box.to)
-                            && neighbor_occludes[dir_index]
-                        {
-                            continue;
+                    let boxes = boxes_for_shape(
+                        &resolved.shape,
+                        resolved.faces,
+                        neighbor_occludes,
+                        neighbor_connect,
+                    );
+                    let block_origin = Vec3::new(
+                        x as f32 - (width as f32 - 1.0) / 2.0,
+                        y as f32 - (height as f32 - 1.0) / 2.0,
+                        z as f32 - (length as f32 - 1.0) / 2.0,
+                    );
+                    for geo_box in &boxes {
+                        for (dir_index, direction) in DIRECTIONS.iter().enumerate() {
+                            if face_on_boundary(direction, geo_box.from, geo_box.to)
+                                && neighbor_occludes[dir_index]
+                            {
+                                continue;
+                            }
+                            let face_use = geo_box.faces.faces[dir_index];
+                            context.add_face(
+                                face_use,
+                                direction,
+                                geo_box.from,
+                                geo_box.to,
+                                block_origin,
+                            )?;
                         }
-                        let face_use = geo_box.faces.faces[dir_index];
-                        context.add_face(
-                            face_use,
-                            direction,
-                            geo_box.from,
-                            geo_box.to,
-                            block_origin,
-                        )?;
                     }
                 }
             }
@@ -764,7 +779,9 @@ pub fn build(schematic: &Schematic, mut pack: BedrockResourcePack) -> Result<Bui
 
 fn neighbor_occludes_at(
     schematic: &Schematic,
+    layer: &[u32],
     palette: &[ResolvedBlock],
+    current_state: &str,
     x: usize,
     y: usize,
     z: usize,
@@ -787,13 +804,27 @@ fn neighbor_occludes_at(
     let cell = ny as usize * schematic.width * schematic.length
         + nz as usize * schematic.width
         + nx as usize;
-    let palette_index = schematic.blocks[cell] as usize;
+    let palette_index = layer[cell] as usize;
     let state = &schematic.palette[palette_index];
-    !Schematic::is_air(state) && palette[palette_index].occludes
+    if Schematic::is_air(state) {
+        return false;
+    }
+    if is_water_state(current_state)
+        && is_water_state(state)
+        && matches!(palette[palette_index].shape, Shape::FullCube)
+    {
+        return true;
+    }
+    palette[palette_index].occludes
+}
+
+fn is_water_state(state: &str) -> bool {
+    state.split('[').next() == Some("minecraft:water")
 }
 
 fn neighbor_connectable_at(
     schematic: &Schematic,
+    layer: &[u32],
     palette: &[ResolvedBlock],
     x: usize,
     y: usize,
@@ -813,7 +844,7 @@ fn neighbor_connectable_at(
     let cell = y * schematic.width * schematic.length
         + nz as usize * schematic.width
         + nx as usize;
-    let palette_index = schematic.blocks[cell] as usize;
+    let palette_index = layer[cell] as usize;
     let state = &schematic.palette[palette_index];
     if Schematic::is_air(state) {
         return false;
@@ -1007,7 +1038,8 @@ fn boxes_for_shape(
 impl BuildContext {
     fn resolve_block(&mut self, state: &str) -> Result<ResolvedBlock> {
         let (name, props) = parse_state(state);
-        let block_key = name.strip_prefix("minecraft:").unwrap_or(name).to_ascii_lowercase();
+        let raw_key = name.strip_prefix("minecraft:").unwrap_or(name).to_ascii_lowercase();
+        let block_key = canonical_block_key(&raw_key);
         if block_key == "air" {
             return Ok(ResolvedBlock {
                 shape: Shape::Empty,
@@ -1019,7 +1051,7 @@ impl BuildContext {
         }
 
         let unknown_props = !validate_state_props(&block_key, &props);
-        let Some(textures) = self.blocks.get(&block_key).cloned() else {
+        let Some(textures) = self.blocks.get(block_key).cloned() else {
             return Ok(ResolvedBlock {
                 shape: Shape::FullCube,
                 faces: FaceSet::missing(),
@@ -1175,6 +1207,25 @@ impl BuildContext {
         }
         self.face_count += 1;
         Ok(())
+    }
+}
+
+fn canonical_block_key(block_key: &str) -> &str {
+    match block_key {
+        "grass_block" => "grass",
+        "stone_block_slab" => "stone_slab",
+        "stone_block_slab2" => "stone_slab2",
+        "stone_block_slab3" => "stone_slab3",
+        "stone_block_slab4" => "stone_slab4",
+        "double_stone_block_slab" => "double_stone_slab",
+        "double_stone_block_slab2" => "double_stone_slab2",
+        "double_stone_block_slab3" => "double_stone_slab3",
+        "double_stone_block_slab4" => "double_stone_slab4",
+        "piston_arm_collision" => "pistonarmcollision",
+        "sticky_piston_arm_collision" => "stickypistonarmcollision",
+        "concrete_powder" => "concretepowder",
+        "terracotta" => "hardened_clay",
+        _ => block_key,
     }
 }
 
@@ -1338,6 +1389,9 @@ fn facing_from_direction(value: i32) -> Facing {
 }
 
 fn tint_for(_block_key: &str, _face: &str, path: &str) -> TintKind {
+    if path.contains("water_still") || path.contains("water_flow") {
+        return TintKind::Water;
+    }
     if path.contains("grass_side") {
         return TintKind::GrassSideMask;
     }
@@ -1444,6 +1498,9 @@ fn variant_index(
         "wool" | "stained_glass" | "stained_glass_pane_top" => {
             color_index(props.get("color").map(String::as_str))
         }
+        "concrete" | "concretepowder" | "stained_clay" => {
+            color_index(props.get("color").map(String::as_str))
+        }
         "dirt" => match props.get("dirt_type").map(String::as_str) {
             Some("coarse") => 1,
             _ => 0,
@@ -1477,107 +1534,121 @@ fn variant_index(
     index.min(length - 1)
 }
 
-fn validate_state_props(block_key: &str, props: &HashMap<String, String>) -> bool {
-    let allowed: &[&str] = if block_key.ends_with("stairs") {
-        &["weirdo_direction", "upside_down_bit"]
-    } else if block_key.ends_with("trapdoor") || block_key == "trapdoor" {
-        &["direction", "upside_down_bit", "open_bit"]
-    } else if block_key.ends_with("_door") || block_key == "door" {
-        &["direction", "door_hinge_bit", "open_bit", "upper_block_bit"]
-    } else if block_key.contains("slab") {
-        &[
-            "top_slot_bit",
-            "wood_type",
-            "stone_slab_type",
-            "stone_slab_type_2",
-            "stone_slab_type_3",
-            "stone_slab_type_4",
-        ]
-    } else if block_key.ends_with("fence_gate") {
-        &["direction", "in_wall_bit", "open_bit"]
-    } else if block_key == "fence" || block_key.ends_with("_fence") {
-        &["wood_type"]
-    } else if block_key == "wall" || block_key.ends_with("_wall") {
-        &[
-            "wall_block_type",
-            "wall_connection_type_east",
-            "wall_connection_type_north",
-            "wall_connection_type_south",
-            "wall_connection_type_west",
-            "wall_post_bit",
-        ]
-    } else if block_key == "planks" {
-        &["wood_type"]
-    } else if block_key == "log" || block_key.ends_with("_log") {
-        &["old_log_type", "new_log_type", "pillar_axis"]
-    } else if block_key == "leaves" || block_key == "leaves2" {
-        &["old_leaf_type", "new_leaf_type", "persistent_bit", "update_bit"]
-    } else if block_key == "dirt" {
-        &["dirt_type"]
-    } else if matches!(
-        block_key,
-        "wool" | "carpet" | "stained_glass" | "stained_glass_pane"
-    ) {
-        &["color"]
-    } else if block_key == "bell" {
-        &["attachment", "direction", "toggle_bit"]
-    } else if block_key == "stone" {
-        &["stone_type"]
-    } else if block_key == "stonebrick" {
-        &["stone_brick_type"]
-    } else if matches!(block_key, "sandstone" | "red_sandstone") {
-        &["sand_stone_type"]
-    } else if block_key == "tallgrass" {
-        &["tall_grass_type"]
-    } else if block_key == "double_plant" {
-        &["double_plant_type"]
-    } else if block_key == "sapling" {
-        &["sapling_type"]
-    } else if matches!(block_key, "red_flower" | "yellow_flower") {
-        &["flower_type"]
-    } else {
-        &[]
-    };
-
-    for (key, value) in props {
-        if !allowed.contains(&key.as_str()) {
-            return false;
-        }
-        let valid = match key.as_str() {
-            "weirdo_direction"
-            | "direction"
-            | "toggle_bit"
-            | "upside_down_bit"
-            | "open_bit"
-            | "door_hinge_bit"
-            | "upper_block_bit"
-            | "top_slot_bit"
-            | "wall_post_bit"
-            | "in_wall_bit"
-            | "persistent_bit"
-            | "update_bit" => {
-                if key.ends_with("_bit") || key == "toggle_bit" {
-                    matches!(value.as_str(), "0" | "1" | "true" | "false")
-                } else {
-                    matches!(value.parse::<i32>(), Ok(0..=3))
-                }
-            }
-            "pillar_axis" => matches!(value.as_str(), "x" | "y" | "z"),
-            "color" => COLORS.contains(&value.as_str()),
-            "wood_type" | "old_log_type" | "new_log_type" | "old_leaf_type"
-            | "new_leaf_type" => WOODS.contains(&value.as_str()),
-            "dirt_type" => matches!(value.as_str(), "normal" | "coarse"),
-            "wall_connection_type_east"
-            | "wall_connection_type_north"
-            | "wall_connection_type_south"
-            | "wall_connection_type_west" => {
-                matches!(value.as_str(), "none" | "short" | "tall" | "low")
-            }
-            _ => true,
-        };
-        if !valid {
-            return false;
-        }
+fn validate_state_props(_block_key: &str, props: &HashMap<String, String>) -> bool {
+    fn is_bool(value: &str) -> bool {
+        matches!(value, "0" | "1" | "true" | "false")
     }
-    true
+    fn int_between(value: &str, min: i32, max: i32) -> bool {
+        value
+            .parse::<i32>()
+            .is_ok_and(|number| (min..=max).contains(&number))
+    }
+    fn is_token(value: &str) -> bool {
+        !value.is_empty()
+            && value
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    }
+
+    props.iter().all(|(key, value)| match key.as_str() {
+        "weirdo_direction" => int_between(value, 0, 3),
+        "direction" | "facing_direction" | "ground_sign_direction" => int_between(value, 0, 15),
+        "rail_direction" => int_between(value, 0, 9),
+        "redstone_signal" | "liquid_depth" => int_between(value, 0, 15),
+        "repeater_delay" => int_between(value, 0, 3),
+        "multi_face_direction_bits" => int_between(value, 0, 63),
+        "age" => int_between(value, 0, 31),
+        "weeping_vines_age" => int_between(value, 0, 25),
+        "candles" | "respawn_anchor_charge" => int_between(value, 0, 4),
+        "stability" => int_between(value, 0, 7),
+        "open_bit"
+        | "upper_block_bit"
+        | "door_hinge_bit"
+        | "upside_down_bit"
+        | "powered_bit"
+        | "head_piece_bit"
+        | "occupied_bit"
+        | "button_pressed_bit"
+        | "triggered_bit"
+        | "rail_data_bit"
+        | "in_wall_bit"
+        | "lit"
+        | "infiniburn_bit"
+        | "conditional_bit"
+        | "allow_underwater_bit"
+        | "explode_bit"
+        | "update_bit"
+        | "dead_bit"
+        | "end_portal_eye_bit"
+        | "no_drop_bit"
+        | "disarmed_bit"
+        | "attached_bit"
+        | "suspended_bit"
+        | "item_frame_map_bit"
+        | "persistent_bit"
+        | "drag_down"
+        | "hanging"
+        | "stability_check"
+        | "toggle_bit"
+        | "extinguished"
+        | "output_lit_bit"
+        | "output_subtract_bit"
+        | "top_slot_bit"
+        | "wall_post_bit" => is_bool(value),
+        "color" => COLORS.contains(&value.as_str()),
+        "lever_direction" => matches!(
+            value.as_str(),
+            "up_north_south"
+                | "up_east_west"
+                | "down_north_south"
+                | "down_east_west"
+                | "north"
+                | "south"
+                | "east"
+                | "west"
+        ),
+        "torch_facing_direction" => {
+            matches!(
+                value.as_str(),
+                "north" | "south" | "east" | "west" | "top" | "unknown"
+            ) || int_between(value, 0, 5)
+        }
+        "pillar_axis" => matches!(value.as_str(), "x" | "y" | "z"),
+        "dirt_type" => matches!(value.as_str(), "normal" | "coarse"),
+        "sand_type" => matches!(value.as_str(), "normal" | "red"),
+        "wall_connection_type_east"
+        | "wall_connection_type_north"
+        | "wall_connection_type_south"
+        | "wall_connection_type_west" => {
+            matches!(value.as_str(), "none" | "short" | "tall" | "low")
+        }
+        "minecraft:cardinal_direction" | "cardinal_direction" => {
+            matches!(value.as_str(), "north" | "south" | "east" | "west")
+        }
+        "wood_type"
+        | "old_wood_type"
+        | "new_wood_type"
+        | "old_log_type"
+        | "new_log_type"
+        | "old_leaf_type"
+        | "new_leaf_type"
+        | "stone_type"
+        | "stone_brick_type"
+        | "sand_stone_type"
+        | "stone_slab_type"
+        | "stone_slab_type_2"
+        | "stone_slab_type_3"
+        | "stone_slab_type_4"
+        | "wall_block_type"
+        | "structure_block_type"
+        | "attachment"
+        | "coral_color"
+        | "cracked_state"
+        | "turtle_egg_count"
+        | "tall_grass_type"
+        | "double_plant_type"
+        | "sapling_type"
+        | "flower_type" => is_token(value),
+        _ => false,
+    })
 }

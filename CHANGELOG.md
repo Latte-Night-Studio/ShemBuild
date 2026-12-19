@@ -4,12 +4,15 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.11] - 2026-12-19
+
 ### Added
 
-- Окремий читач Bedrock Edition `.mcstructure` (`src/schematic_bedrock.rs`): little-endian NBT v1/v2, zlib або нестиснений корінь, `format_version`, `size`, `structure`, `block_palette` з відсортованими властивостями й версією палітри, перший шар `block_indices`, `structure_world_origin`; ліміти 64 МБ файлу, 128 МБ розпакованих даних, 20 млн позицій і 65 536 записів палітри. Непорожні додаткові шари `block_indices` відхиляються з повідомленням.
-- Окремий Bedrock-адаптер ресурсів і геометрії (`src/bedrock_scene.rs`): ZIP-пакет із коренем або префіксом `resource_pack/`, PNG і TGA, тонування й прозорість трави та листя, коментарі й UTF-8 BOM у `blocks.json` і `terrain_texture.json`, матеріали за alpha-режимом, геометрія кубів, плит, сходів, дверей, люків, парканів, стін, воріт, панелей, килимів, дзвонів і малих блоків.
-- UI і `--headless` підтримують `.mcstructure`: показ видання, формату, версії палітри й початку у світі; ручний вибір Bedrock ZIP через кнопку архіву ресурсів (Java JAR і Bedrock ZIP розпізнаються в одному діалозі); зрозуміла помилка, якщо Bedrock-пакет не вибрано; невідомі блоки позначаються як відсутні (шахова заглушка), невідомі властивості показуються в нотатках і статусі, повідомлення українською й англійською. `--headless` друкує `edition`, `palette_version`, `world_origin`, `unknown_property_states`, `unknown_property_blocks` і `unknown_properties[...]`, а `--jar` приймає Bedrock ZIP.
-- `Schematic` розширено полями `edition`, `palette_version`, `world_origin`, `BuiltScene` — полем `unknown_properties`; `image` отримав feature `tga`.
+- Окремий читач Bedrock Edition `.mcstructure` (`src/schematic_bedrock.rs`): little-endian NBT v1/v2, zlib або нестиснений корінь, `format_version`, `size`, `structure`, `block_palette` з відсортованими властивостями й версією палітри, усі шари `block_indices` (до 8; порожні додаткові шари ігноруються, непорожні зберігаються як накладення з перевіркою індексів палітри), `structure_world_origin`; ліміти 64 МБ файлу, 128 МБ розпакованих даних, 20 млн позицій і 65 536 записів палітри.
+- Окремий Bedrock-адаптер ресурсів і геометрії (`src/bedrock_scene.rs`): ZIP-пакет із коренем або префіксом `resource_pack/`, PNG і TGA, тонування й прозорість трави, листя та води, коментарі й UTF-8 BOM у `blocks.json` і `terrain_texture.json`, матеріали за alpha-режимом, геометрія кубів, плит, сходів, дверей, люків, парканів, стін, воріт, панелей, килимів, дзвонів і малих блоків. Додаткові шари блоків (наприклад, вода в waterlogged-блоках) відображаються як прозорі накладення й додаються до списку матеріалів.
+- Сучасні назви блоків зіставляються з легасі-ключами `blocks.json` (`grass_block`, `stone_block_slab`/`2`/`3`/`4`, `double_stone_block_slab*`, `piston_arm_collision`, `sticky_piston_arm_collision`, `concrete_powder`, `terracotta`); для `concrete`, `concrete_powder`, `stained_clay`, `wool`, `carpet`, `stained_glass` і `stained_glass_pane` вибір текстури враховує стан `color`. Валідатор станів розпізнає відомі ключі Bedrock (напрямки, `liquid_depth`, `redstone_signal`, `color`, `powered_bit`, `hanging` тощо); невідомі ключі чи значення, як і раніше, потрапляють у `unknown_properties` і не вилучаються мовчки.
+- UI і `--headless` підтримують `.mcstructure`: показ видання, формату, версії палітри, кількості шарів блоків і початку у світі; ручний вибір Bedrock ZIP через кнопку архіву ресурсів (Java JAR і Bedrock ZIP розпізнаються в одному діалозі); зрозуміла помилка, якщо Bedrock-пакет не вибрано; невідомі блоки позначаються як відсутні (шахова заглушка), невідомі властивості показуються в нотатках і статусі, повідомлення українською й англійською. `--headless` друкує `edition`, `palette_version`, `world_origin`, `block_layers`, `overlay_non_air_blocks`, `unknown_property_states`, `unknown_property_blocks` і `unknown_properties[...]`, а `--jar` приймає Bedrock ZIP.
+- `Schematic` розширено полями `edition`, `palette_version`, `world_origin`, `block_layer_count` і `extra_layers`; `BuiltScene` — полем `unknown_properties`; `image` отримав feature `tga`.
 
 ### Changed
 
@@ -19,14 +22,15 @@
 ### Fixed
 
 - GUI більше не панікує, якщо поверхня `wgpu` тимчасово недоступна: дельти текстур egui застосовуються до отримання поверхні, а невикористані дельти очищуються замість падіння `epaint` під час скидання.
+- Виправлено хибні позначки відсутніх блоків для сучасних назв (`grass_block`, `stone_block_slab*`, `piston_arm_collision`) і хибні `unknown_properties` для відомих станів, зокрема `concrete[color=...]`, `redstone_wire[redstone_signal=...]`, `water[liquid_depth=...]` і `torch[torch_facing_direction=3]`.
 
 ### Verified
 
 - `cargo check` і `cargo build` проходять без попереджень.
-- `--headless` на чотирьох зразках `.mcstructure` v1 (палітри 17959425) із повним ZIP-пакетом `Mojang/bedrock-samples` тегу `v1.26.70.3`: `missing_blocks=0`, `not_rendered_blocks=0`, `unknown_property_blocks=0`, 805–2 929 граней; SHA-256 кожного зразка до/після читання збігається.
-- Регресійний `--headless` на всіх 11 Java-зразках `schematic/` з офіційним клієнтським JAR Minecraft 1.20.4: `missing_blocks=0`, 205 177–2 269 856 граней і 1 347 невідображуваних блоків сумарно.
-- GUI-запуск із `house.mcstructure` і повним ZIP-пакетом: діалог видання підтверджено, сцена відрендерилася (805 граней), панель показує видання, формат, версію палітри, початок у світі й матеріали; рядок стану показує час читання/побудови та незмінність вихідного файлу.
-- Це перевірка на зразках, а не заява про сумісність із Bedrock-версією Minecraft; повнота підтримки блоків вручну ще не перевірялася.
+- `--headless` на 327 завантажених публічних `.mcstructure` (репозиторії `Mojang/minecraft-creator-tools`, `EnderDevelopment/gothic-haunt-mc`, `phoenixr-codes/mcstructure` і чотири зразки `bedrock-structures`) із повним ZIP-пакетом `Mojang/bedrock-samples` тегу `v1.26.70.3`: 314 придатних файлів (313 v1 і 1 v2) опрацьовано, `missing_blocks=0`, `not_rendered_blocks=0`, `unknown_property_blocks=0`; 0–13 696 граней (сумарно 203 234), 73 169 непорожніх блоків, 154 назви блоків. 17 файлів мають непорожні додаткові шари (43 блоки води), вони відобразилися як накладення. 8 Git LFS pointer-файлів і 5 файлів із JSON або довільним вмістом замість NBT відхилено з повідомленням; SHA-256 вихідних файлів не змінюється.
+- Окремо перевірено GUI на Bedrock: `waterlogged.mcstructure` (вода як накладення, 30 граней, 2 шари блоків, 3 матеріали/блоки, ~144 FPS) і реальний v2-файл `gate.mcstructure` (5×2×2, 32 грані, 9 блоків, 2 матеріали, ~144 FPS); діалог видання й версії, панель, нотатки та статус відображаються коректно; файли не змінено.
+- Регресійний `--headless` на всіх 11 Java-зразках `schematic/` з офіційним клієнтським JAR Minecraft 1.20.4: `missing_blocks=0`, 205 177–2 269 856 граней і 1 347 невідображуваних блоків сумарно; GUI-регресія на `PantheonTemple` показує текстуровану сцену (205 177 граней, ~144 FPS).
+- Це перевірка на зразках, а не заява про сумісність із конкретною версією Minecraft. Геометрія Bedrock для частини блоків (наприклад, block-entity і деяких декоративних станів) спрощена до повного куба або базової форми; 0 `missing_blocks` означає, що текстури й базові форми знайдено, а не повну візуальну відповідність кожному стану.
 
 ## [0.1.0-alpha.9] - 2026-12-17
 

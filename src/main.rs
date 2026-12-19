@@ -121,6 +121,8 @@ fn run_headless(schematic_path: &Path, jar_override: Option<PathBuf>) -> Result<
     );
     println!("palette={}", schematic.palette.len());
     println!("non_air_blocks={}", schematic.non_air_count());
+    println!("block_layers={}", schematic.block_layer_count);
+    println!("overlay_non_air_blocks={}", schematic.extra_non_air_count());
     println!(
         "offset=({},{},{})",
         schematic.offset[0], schematic.offset[1], schematic.offset[2]

@@ -33,6 +33,10 @@ pub struct Schematic {
     pub name: Option<String>,
     pub palette: Vec<String>,
     pub blocks: Vec<u32>,
+    /// Number of block layers declared by the file (1 for Java and most Bedrock files).
+    pub block_layer_count: usize,
+    /// Additional Bedrock block layers (for example waterlogged water). Empty for Java.
+    pub extra_layers: Vec<Vec<u32>>,
     pub block_counts: HashMap<String, u32>,
 }
 
@@ -49,6 +53,19 @@ impl Schematic {
 
     pub fn non_air_count(&self) -> u64 {
         self.block_counts.values().map(|value| *value as u64).sum()
+    }
+
+    pub fn extra_non_air_count(&self) -> u64 {
+        let mut count = 0u64;
+        for layer in &self.extra_layers {
+            for palette_index in layer {
+                let state = &self.palette[*palette_index as usize];
+                if !Self::is_air(state) {
+                    count += 1;
+                }
+            }
+        }
+        count
     }
 
     pub fn material_counts(&self) -> HashMap<String, u32> {
@@ -229,6 +246,8 @@ fn read_java(path: &Path) -> Result<Schematic> {
         name,
         palette,
         blocks,
+        block_layer_count: 1,
+        extra_layers: Vec::new(),
         block_counts,
     })
 }

@@ -13,6 +13,7 @@ const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_EXPANDED_BYTES: usize = 128 * 1024 * 1024;
 const MAX_VOLUME: u64 = 20_000_000;
 const MAX_PALETTE_ENTRIES: usize = 65_536;
+const MAX_BLOCK_LAYERS: usize = 8;
 
 pub fn read(path: &Path) -> Result<Schematic> {
     let metadata = match fs::metadata(path) {
@@ -104,41 +105,50 @@ pub fn read(path: &Path) -> Result<Schematic> {
     if layers.is_empty() {
         bail!("Список block_indices порожній. Файл пошкоджено або не містить блоків.");
     }
-    let first_layer = read_index_layer(&layers[0], volume, 0)?;
-    for (layer_index, layer) in layers.iter().enumerate().skip(1) {
-        let values = read_index_layer(layer, volume, layer_index)?;
-        if values.iter().any(|value| *value >= 0) {
-            bail!(
-                "Структура має заповнений додатковий шар block_indices ({layer_index}). Перегляд багатошарових структур у прототипі не підтримується."
-            );
-        }
+    if layers.len() > MAX_BLOCK_LAYERS {
+        bail!(
+            "Структура містить {} шарів block_indices; прототипний ліміт — {MAX_BLOCK_LAYERS}.",
+            layers.len()
+        );
     }
 
-    let mut blocks = vec![0u32; volume];
-    for x in 0..width {
-        for y in 0..height {
-            for z in 0..length {
-                let source_index = (x * height + y) * length + z;
-                let raw_index = first_layer[source_index];
-                let palette_index = if raw_index < 0 {
-                    air_index
-                } else if (raw_index as usize) < palette.len() {
-                    raw_index as usize
-                } else {
-                    bail!(
-                        "block_indices посилається на неіснуючий запис палітри {raw_index}. Файл пошкоджено."
-                    );
-                };
-                let destination_index = y * width * length + z * width + x;
-                blocks[destination_index] = palette_index as u32;
+    let mut blocks = vec![air_index as u32; volume];
+    let mut extra_layers = Vec::new();
+    let mut counts_by_index = vec![0u32; palette.len()];
+    for (layer_index, layer) in layers.iter().enumerate() {
+        let values = read_index_layer(layer, volume, layer_index)?;
+        let mut mapped = vec![air_index as u32; volume];
+        let mut has_non_air = false;
+        for x in 0..width {
+            for y in 0..height {
+                for z in 0..length {
+                    let source_index = (x * height + y) * length + z;
+                    let raw_index = values[source_index];
+                    let palette_index = if raw_index < 0 {
+                        air_index
+                    } else if (raw_index as usize) < palette.len() {
+                        raw_index as usize
+                    } else {
+                        bail!(
+                            "Шар block_indices[{layer_index}] посилається на неіснуючий запис палітри {raw_index}. Файл пошкоджено."
+                        );
+                    };
+                    let destination_index = y * width * length + z * width + x;
+                    mapped[destination_index] = palette_index as u32;
+                    counts_by_index[palette_index] += 1;
+                    if !Schematic::is_air(&palette[palette_index]) {
+                        has_non_air = true;
+                    }
+                }
             }
         }
+        if layer_index == 0 {
+            blocks = mapped;
+        } else if has_non_air {
+            extra_layers.push(mapped);
+        }
     }
 
-    let mut counts_by_index = vec![0u32; palette.len()];
-    for palette_index in &blocks {
-        counts_by_index[*palette_index as usize] += 1;
-    }
     let mut block_counts = HashMap::new();
     for (index, count) in counts_by_index.iter().enumerate() {
         if *count > 0 && !Schematic::is_air(&palette[index]) {
@@ -164,6 +174,8 @@ pub fn read(path: &Path) -> Result<Schematic> {
         name: None,
         palette,
         blocks,
+        block_layer_count: layers.len(),
+        extra_layers,
         block_counts,
     })
 }

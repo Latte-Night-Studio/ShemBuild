@@ -4,7 +4,7 @@
 ;   ShemBuild-Setup-<version>-win-x64.exe
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0-alpha.9"
+  #define AppVersion "0.1.0-alpha.11"
 #endif
 
 #ifndef PublishDir

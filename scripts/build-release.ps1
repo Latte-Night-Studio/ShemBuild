@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Version = "0.1.0-alpha.9",
+    [string]$Version = "0.1.0-alpha.11",
     [string]$Cargo = "",
     [string]$Iscc = ""
 )

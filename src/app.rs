@@ -785,20 +785,22 @@ impl ShemBuildApp {
             };
             if ui_text::is_english() {
                 format!(
-                    "{name}\nEdition: Bedrock Edition\nSize: {} × {} × {}\nWorld origin: {origin_line}\nFormat: Bedrock v{} · Palette version: {palette_line}\nResource version label: Minecraft {}",
+                    "{name}\nEdition: Bedrock Edition\nSize: {} × {} × {}\nWorld origin: {origin_line}\nFormat: Bedrock v{} · Palette version: {palette_line}\nBlock layers: {}\nResource version label: Minecraft {}",
                     loaded.schematic.width,
                     loaded.schematic.height,
                     loaded.schematic.length,
                     loaded.schematic.format_version,
+                    loaded.schematic.block_layer_count,
                     loaded.version_id
                 )
             } else {
                 format!(
-                    "{name}\nВидання: Bedrock Edition\nРозмір: {} × {} × {}\nПочаток у світі: {origin_line}\nФормат: Bedrock v{} · Версія палітри: {palette_line}\nМітка версії ресурсів: Minecraft {}",
+                    "{name}\nВидання: Bedrock Edition\nРозмір: {} × {} × {}\nПочаток у світі: {origin_line}\nФормат: Bedrock v{} · Версія палітри: {palette_line}\nШарів блоків: {}\nМітка версії ресурсів: Minecraft {}",
                     loaded.schematic.width,
                     loaded.schematic.height,
                     loaded.schematic.length,
                     loaded.schematic.format_version,
+                    loaded.schematic.block_layer_count,
                     loaded.version_id
                 )
             }
@@ -855,6 +857,7 @@ impl ShemBuildApp {
         let missing_count: u64 = missing_blocks.values().map(|v| *v as u64).sum();
         let not_rendered_count: u64 = not_rendered_blocks.values().map(|v| *v as u64).sum();
         let unknown_property_count: u64 = unknown_properties.values().map(|v| *v as u64).sum();
+        let extra_layer_blocks = loaded.schematic.extra_non_air_count();
         let mut missing_keys: Vec<&str> = missing_blocks.keys().map(String::as_str).collect();
         missing_keys.sort_unstable();
         let mut not_rendered_keys: Vec<&str> =
@@ -900,6 +903,19 @@ impl ShemBuildApp {
                 format!(
                     "Невідомі властивості блоків у {} блоків (збережені у файлі, не застосовані під час відображення): {sample}.",
                     ui_text::format_thousands(unknown_property_count)
+                )
+            });
+        }
+        if extra_layer_blocks > 0 {
+            notes.push(if ui_text::is_english() {
+                format!(
+                    "Additional Bedrock block layers: {} non-air blocks (for example, waterlogged water) were rendered as overlays and included in the material list.",
+                    ui_text::format_thousands(extra_layer_blocks)
+                )
+            } else {
+                format!(
+                    "Додаткові шари блоків Bedrock: {} непорожніх блоків (наприклад, вода у waterlogged-блоках) відображено як накладення й додано до списку матеріалів.",
+                    ui_text::format_thousands(extra_layer_blocks)
                 )
             });
         }
